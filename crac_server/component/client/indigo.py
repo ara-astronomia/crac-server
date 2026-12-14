@@ -9,10 +9,9 @@ from crac_server.status_log import ErrorCause, StatusLogger
 logger = logging.getLogger(__name__)
 
 RECONNECT_DELAY = 1.0
-# INDIGO 3.x disconnects a silent JSON client after ~5s (read-side timeout);
-# a periodic getProperties keeps the connection open and is harmless on 2.0.
 KEEPALIVE_INTERVAL = 2.5
-KEEPALIVE_SCRIPT = {"getProperties": {"version": 512}}
+# The fake device matters: see _keepalive_loop's docstring.
+KEEPALIVE_SCRIPT = {"getProperties": {"version": 512, "device": "CRAC-KEEPALIVE"}}
 CONNECTION_PROPERTY = {
     "name": "CONNECTION",
     "items": [
@@ -39,6 +38,8 @@ class IndigoClient:
         # senza, un send() fallito su un socket ormai sostituito da una
         # riconnessione più recente può azzerare per errore quello nuovo.
         self._socket_lock = threading.Lock()
+        # Serializes payload build + sendall across concurrent send() calls
+        self._send_lock = threading.Lock()
         self._properties = {}
         self._last_message_at = 0.0
         self._last_message_at_by_device = {}
@@ -46,7 +47,6 @@ class IndigoClient:
         self._status_log = StatusLogger(logger, "IndigoClient")
         self._lock = threading.Lock()
         self._running = True
-        self._keepalive_wake = threading.Event()
         self._thread = threading.Thread(target=self._read_loop, daemon=True)
         self._keepalive_thread = threading.Thread(target=self._keepalive_loop, daemon=True)
         self._thread.start()
@@ -94,20 +94,31 @@ class IndigoClient:
     def _keepalive_loop(self):
         """Write to the socket every KEEPALIVE_INTERVAL while running: the
         read loop alone never sends anything at steady state, and a silent
-        client is what INDIGO 3.x disconnects."""
+        client is what INDIGO 3.x disconnects after ~5s (read-side timeout);
+        the periodic getProperties keeps the connection open and is harmless
+        on 2.0.
+
+        KEEPALIVE_SCRIPT targets a device that doesn't exist on purpose: a
+        device-less getProperties would make the server answer with every
+        property of every device, and those replies would refresh
+        _last_message_at and _last_message_at_by_device - so
+        seconds_since_last_message() would stay fresh forever and a LOST
+        telescope would never be detected. The unknown device gets no reply,
+        so the silence clock keeps measuring real traffic only."""
         while self._running:
-            self._keepalive_wake.wait(KEEPALIVE_INTERVAL)
+            time.sleep(KEEPALIVE_INTERVAL)
             if not self._running:
                 break
-            self._send_keepalive()
+            try:
+                self._send_keepalive()
+            except Exception:
+                # the thread must not die silently on one bad round
+                logger.exception("[IndigoClient] Keepalive round failed")
 
     def _send_keepalive(self) -> bool:
         """One keepalive round. Skipped silently while there is no socket
         (between a drop and the reconnect): an outage is already recorded
         once by the read loop, the keepalive must not repeat it."""
-        with self._socket_lock:
-            if self._socket is None:
-                return False
         return self.send(KEEPALIVE_SCRIPT, log=False)
 
     def _read_loop(self):
@@ -192,21 +203,31 @@ class IndigoClient:
         return {**existing, **update, "items": list(merged_items.values())}
 
     def send(self, script: dict, log: bool = True) -> bool:
+        """log=False keeps the call silent at every level: used by the
+        keepalive, whose drops are already recorded once by the read loop,
+        so a keepalive falling inside a drop window logs nothing."""
         with self._socket_lock:
             sock = self._socket
-        if sock is None:
-            logger.warning(f"[IndigoClient] Dropped {self._describe(script)}, not connected")
-            return False
-        try:
-            payload = json.dumps(script).encode("utf-8") + b"\n"
-            if log:
-                logger.info(f"[IndigoClient] Sending {self._describe(script)}")
-            sock.sendall(payload)
-            return True
-        except OSError as e:
-            logger.error(f"[IndigoClient] Send error: {e}")
-            self._drop_socket(sock)
-            return False
+            if sock is None:
+                if log:
+                    logger.warning(f"[IndigoClient] Dropped {self._describe(script)}, not connected")
+                return False
+            # sendall under the same _socket_lock acquisition: the socket
+            # can't be dropped between the check and the write; _send_lock
+            # serializes payload+sendall across concurrent senders.
+            with self._send_lock:
+                try:
+                    payload = json.dumps(script).encode("utf-8") + b"\n"
+                    if log:
+                        logger.info(f"[IndigoClient] Sending {self._describe(script)}")
+                    sock.sendall(payload)
+                    return True
+                except OSError as e:
+                    if log:
+                        logger.error(f"[IndigoClient] Send error: {e}")
+                    if self._socket is sock:
+                        self._socket = None
+                    return False
 
     @staticmethod
     def _describe(script: dict) -> str:
