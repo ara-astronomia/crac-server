@@ -215,9 +215,9 @@ class Telescope(TelescopeBase):
                         )
 
     def __wait_for_slew_completion(self) -> bool:
-        """False when the slew did not complete: RA/DEC still for slew_still_timeout
-        while Busy, or the property gone. INDIGO republishes them every 0.5s while
-        Busy, so a moving mount is waited for as long as it takes."""
+        """False when the slew did not complete: still for slew_still_timeout
+        while Busy, the property gone, or the coordinates in Alert (a failed
+        slew stays Alert on INDIGO 3.x)."""
         busy_deadline = time.monotonic() + 5.0
         saw_busy = False
         while time.monotonic() < busy_deadline:
@@ -225,6 +225,8 @@ class Telescope(TelescopeBase):
             if coords and coords.get("state") == "Busy":
                 saw_busy = True
                 break
+            if coords and coords.get("state") == "Alert":
+                return self.__slew_failed("Alert")
             time.sleep(0.1)
 
         last_values = None
@@ -233,10 +235,13 @@ class Telescope(TelescopeBase):
             coords = self._client.get_property(self._name, "MOUNT_EQUATORIAL_COORDINATES", timeout=0)
             if not coords:
                 return False
-            if coords.get("state") != "Busy":
-                if coords.get("state") == "Ok" and saw_busy:
+            state = coords.get("state")
+            if state == "Alert":
+                return self.__slew_failed(state)
+            if state != "Busy":
+                if state == "Ok" and saw_busy:
                     self._movement_failed = False
-                self._coords_state = coords.get("state")
+                self._coords_state = state
                 return True
             saw_busy = True
             values = self.__coords_values(coords)
@@ -248,6 +253,13 @@ class Telescope(TelescopeBase):
                 return False
             time.sleep(0.3)
         return True
+
+    def __slew_failed(self, state: str) -> bool:
+        """A slew left in Alert never completed: report the failure, whatever
+        INDIGO version put the coordinates there."""
+        self._coords_state = state
+        self._movement_failed = True
+        return False
 
     def __note_coords_state(self, state: str):
         """A movement INDIGO ends in Ok after Busy clears a failed movement: one

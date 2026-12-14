@@ -400,10 +400,20 @@ class TestIndigoTelescope(unittest.TestCase):
         self.assertGreater(elapsed, 30)
         self.assertLess(elapsed, 31)
 
-    def test_slew_wait_ends_on_alert(self):
+    def test_slew_wait_fails_on_alert(self):
+        """A slew INDIGO leaves in Alert did not complete: on 3.x failed or
+        aborted movements stay in Alert instead of returning to Ok, so Alert
+        is a failed movement, not a completed one."""
         arrived, reads, _ = self._wait_with([self._busy(1.0), {"state": "Alert"}])
-        self.assertTrue(arrived)
+        self.assertFalse(arrived)
         self.assertEqual(reads, 2)
+        self.assertTrue(self.telescope._movement_failed)
+
+    def test_slew_wait_fails_at_once_when_the_coordinates_are_already_in_alert(self):
+        arrived, reads, _ = self._wait_with([{"state": "Alert"}])
+        self.assertFalse(arrived)
+        self.assertEqual(reads, 1)
+        self.assertTrue(self.telescope._movement_failed)
 
     def test_slew_fails_when_the_property_disappears(self):
         arrived, reads, _ = self._wait_with([self._busy(1.0), None])
@@ -435,6 +445,20 @@ class TestIndigoTelescope(unittest.TestCase):
         self._stub_still_slew()
         with patch("crac_server.component.telescope.indigo.telescope.config.Config.getRequiredFloat", return_value=0.0), \
              patch("crac_server.component.telescope.indigo.telescope.time.sleep"):
+            self.telescope.park(TelescopeSpeed.SPEED_TRACKING)
+        self.assertTrue(self.telescope._movement_failed)
+
+    def test_park_whose_slew_ends_in_alert_reports_the_failure(self):
+        states = iter([{"state": "Busy"}, {"state": "Alert"}])
+
+        def get_property(device, name, timeout=2.0):
+            if name == "MOUNT_EQUATORIAL_COORDINATES":
+                return next(states, {"state": "Alert"})
+            return None
+
+        self.telescope._polling = True
+        self.mock_client.get_property.side_effect = get_property
+        with patch("crac_server.component.telescope.indigo.telescope.time.sleep"):
             self.telescope.park(TelescopeSpeed.SPEED_TRACKING)
         self.assertTrue(self.telescope._movement_failed)
 
