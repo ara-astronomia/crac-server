@@ -9,6 +9,10 @@ from crac_server.status_log import ErrorCause, StatusLogger
 logger = logging.getLogger(__name__)
 
 RECONNECT_DELAY = 1.0
+# INDIGO 3.x disconnects a silent JSON client after ~5s (read-side timeout);
+# a periodic getProperties keeps the connection open and is harmless on 2.0.
+KEEPALIVE_INTERVAL = 2.5
+KEEPALIVE_SCRIPT = {"getProperties": {"version": 512}}
 CONNECTION_PROPERTY = {
     "name": "CONNECTION",
     "items": [
@@ -42,8 +46,11 @@ class IndigoClient:
         self._status_log = StatusLogger(logger, "IndigoClient")
         self._lock = threading.Lock()
         self._running = True
+        self._keepalive_wake = threading.Event()
         self._thread = threading.Thread(target=self._read_loop, daemon=True)
+        self._keepalive_thread = threading.Thread(target=self._keepalive_loop, daemon=True)
         self._thread.start()
+        self._keepalive_thread.start()
 
     def _connect(self):
         try:
@@ -83,6 +90,25 @@ class IndigoClient:
         with self._socket_lock:
             if self._socket is sock:
                 self._socket = None
+
+    def _keepalive_loop(self):
+        """Write to the socket every KEEPALIVE_INTERVAL while running: the
+        read loop alone never sends anything at steady state, and a silent
+        client is what INDIGO 3.x disconnects."""
+        while self._running:
+            self._keepalive_wake.wait(KEEPALIVE_INTERVAL)
+            if not self._running:
+                break
+            self._send_keepalive()
+
+    def _send_keepalive(self) -> bool:
+        """One keepalive round. Skipped silently while there is no socket
+        (between a drop and the reconnect): an outage is already recorded
+        once by the read loop, the keepalive must not repeat it."""
+        with self._socket_lock:
+            if self._socket is None:
+                return False
+        return self.send(KEEPALIVE_SCRIPT, log=False)
 
     def _read_loop(self):
         decoder = json.JSONDecoder()
@@ -165,7 +191,7 @@ class IndigoClient:
             merged_items[item["name"]] = item
         return {**existing, **update, "items": list(merged_items.values())}
 
-    def send(self, script: dict) -> bool:
+    def send(self, script: dict, log: bool = True) -> bool:
         with self._socket_lock:
             sock = self._socket
         if sock is None:
@@ -173,7 +199,8 @@ class IndigoClient:
             return False
         try:
             payload = json.dumps(script).encode("utf-8") + b"\n"
-            logger.info(f"[IndigoClient] Sending {self._describe(script)}")
+            if log:
+                logger.info(f"[IndigoClient] Sending {self._describe(script)}")
             sock.sendall(payload)
             return True
         except OSError as e:

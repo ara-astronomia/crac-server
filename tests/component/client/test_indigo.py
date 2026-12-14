@@ -1,8 +1,14 @@
+import json
 import socket
 import unittest
 from unittest.mock import MagicMock, patch
 
-from crac_server.component.client.indigo import IndigoClient, get_indigo_client, _clients
+from crac_server.component.client.indigo import (
+    IndigoClient,
+    KEEPALIVE_INTERVAL,
+    get_indigo_client,
+    _clients,
+)
 
 
 class TestIndigoClient(unittest.TestCase):
@@ -188,6 +194,61 @@ class TestIndigoClient(unittest.TestCase):
         self.client._socket = MagicMock()
         self.client.connect_device("Dev")
         self.assertIn("Dev", self.client._connected_devices)
+
+    def test_keepalive_sends_get_properties_version_512(self):
+        self.assertTrue(self.client._send_keepalive())
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(json.loads(self.sent[0].decode("utf-8")), {"getProperties": {"version": 512}})
+        self.assertTrue(self.sent[0].endswith(b"\n"))
+
+    def test_keepalive_is_skipped_silently_when_not_connected(self):
+        self.client._socket = None
+        with self.assertNoLogs("crac_server.component.client.indigo", level="WARNING"):
+            self.assertFalse(self.client._send_keepalive())
+        self.assertEqual(self.sent, [])
+
+    def test_keepalive_loop_sends_at_the_keepalive_interval_until_stopped(self):
+        waits = []
+
+        def fake_wait(timeout):
+            waits.append(timeout)
+            if len(waits) >= 3:
+                self.client._running = False
+            return False
+
+        self.client._keepalive_wake = MagicMock()
+        self.client._keepalive_wake.wait.side_effect = fake_wait
+        self.client._keepalive_loop()
+
+        self.assertEqual(waits, [KEEPALIVE_INTERVAL] * 3)
+        keepalives = [m for m in self.sent if b"getProperties" in m]
+        self.assertEqual(len(keepalives), 2)
+        for payload in keepalives:
+            self.assertEqual(json.loads(payload.decode("utf-8")), {"getProperties": {"version": 512}})
+
+    def test_read_loop_reconnects_after_the_server_closes_the_connection_and_keepalive_resumes(self):
+        closed_socket = MagicMock()
+        closed_socket.recv.return_value = b""  # peer closed
+        self.client._socket = closed_socket
+        self.client._running = True
+        new_socket = MagicMock()
+        new_socket.sendall.side_effect = self.sent.append
+        reconnects = []
+
+        def fake_connect():
+            reconnects.append(True)
+            with self.client._socket_lock:
+                self.client._socket = new_socket
+            self.client._running = False
+
+        with patch.object(self.client, "_connect", side_effect=fake_connect), \
+                patch("crac_server.component.client.indigo.time.sleep"):
+            self.client._read_loop()
+
+        self.assertEqual(len(reconnects), 1)
+        self.assertIs(self.client._socket, new_socket)
+        self.assertTrue(self.client._send_keepalive())
+        self.assertEqual(json.loads(self.sent[-1].decode("utf-8")), {"getProperties": {"version": 512}})
 
 
 class TestGetIndigoClient(unittest.TestCase):
