@@ -37,7 +37,7 @@ from crac_server.service.image_config_service import ImageConfigServicer
 from crac_server.service.ups_service import ups_service
 from crac_server.service.emergency_closure import emergency_closure
 from crac_server.component.button_control import switches
-from crac_server.component.cover_mirror import cover_mirror
+from crac_server.component.cover_mirror import cover_mirror, mock_without_mirror
 from crac_server.component.curtains.factory_curtain import curtain_east, curtain_west
 from crac_server.component.roof import roof
 from crac_server.component.telescope import telescope
@@ -61,30 +61,34 @@ def build_components():
     Device.ensure_pin_factory()
     logger.info(f'GPIO pin factory: {type(Device.pin_factory).__name__}')
     for build in (roof, curtain_east, curtain_west, telescope, weather, switches, cover_mirror, ups, emergency_closure):
+        if build is cover_mirror and mock_without_mirror():
+            logger.info("Local simulation: mirror cover excluded")
+            continue
         build()
 
 
 async def serve():
     build_components()
     server = grpc.aio.server()
-    add_ButtonServicer_to_server(
-        ButtonService(), server
-    )
-    add_CurtainServicer_to_server(
-        CurtainsService(), server
-    )
-    add_RoofServicer_to_server(
-        RoofService(), server
-    )
-    add_TelescopeServicer_to_server(
-        TelescopeService(), server
-    )
+    services = {
+        "button": ButtonService(), "curtains": CurtainsService(),
+        "roof": RoofService(), "mount": TelescopeService(),
+        "mirror": CoverMirrorService(),
+    }
+    scheduler = None
+    if os.getenv("CRAC_SCHEDULER_ENABLED", "").lower() in ("1", "on", "true"):
+        from crac_server.scheduler.runtime import register
+        scheduler, services = register(server, services)
+    add_ButtonServicer_to_server(services["button"], server)
+    add_CurtainServicer_to_server(services["curtains"], server)
+    add_RoofServicer_to_server(services["roof"], server)
+    add_TelescopeServicer_to_server(services["mount"], server)
     weather_service = WeatherService()
     add_WeatherServicer_to_server(
         weather_service, server
     )
     add_CoverMirrorServicer_to_server(
-        CoverMirrorService(), server
+        services["mirror"], server
     )
     ups_instance = ups_service()
     add_UpsServicer_to_server(
@@ -102,9 +106,13 @@ async def serve():
     await server.start()
     weather_watch = asyncio.create_task(weather_service.watch())
     ups_watch = asyncio.create_task(ups_instance.watch())
-    await server.wait_for_termination()
-    weather_watch.cancel()
-    ups_watch.cancel()
+    try:
+        await server.wait_for_termination()
+    finally:
+        if scheduler:
+            await scheduler.close()
+        weather_watch.cancel()
+        ups_watch.cancel()
 
 
 def main():

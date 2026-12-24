@@ -56,9 +56,11 @@ class ButtonActionHandler(AbstractButtonHandler):
     def handle(self, mediator: ButtonMediator) -> ButtonResponse:         
         if mediator.action == ButtonAction.TURN_ON:
             mediator.button.on()
+            mediator.status = mediator.button.get_status()
             self._next_handler = None
         elif mediator.action == ButtonAction.TURN_OFF:
             mediator.button.off()
+            mediator.status = mediator.button.get_status()
             self._next_handler = None
 
         return super().handle(mediator)

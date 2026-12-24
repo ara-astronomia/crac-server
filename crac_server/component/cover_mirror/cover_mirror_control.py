@@ -67,7 +67,7 @@ class CoverMirrorControl():
         Any state other than Ok or Busy - a missing one included - means the
         commanded position cannot be trusted, hence an error."""
         self._client.connect_device(self._name)
-        prop = self._client.get_property(self._name, "AUX_COVER")
+        prop = self._client.get_property(self._name, "AUX_COVER", timeout=0)
         if not prop:
             self._status_log.record(
                 CoverMirrorStatus.COVER_MIRROR_ERROR, ErrorCause.DEVICE_UNREACHABLE,

@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -26,6 +27,25 @@ class TestCoverMirrorServiceWithTheTelescopePower(unittest.IsolatedAsyncioTestCa
             "crac_server.handler.cover_mirror_handler.switches",
             return_value={"TELE_SWITCH": MagicMock(get_status=MagicMock(return_value=status))},
         )
+
+    async def test_poll_does_not_block_other_rpcs(self):
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_read(build, request):
+            started.set()
+            await release.wait()
+            return build(request)
+
+        self.cover.get_status.return_value = CoverMirrorStatus.COVER_MIRROR_ERROR
+        with self.power(ButtonStatus.ON), patch("asyncio.to_thread", side_effect=slow_read):
+            request = CoverMirrorRequest(action=CoverMirrorAction.CHECK_COVER_MIRROR)
+            task = asyncio.create_task(CoverMirrorService().SetAction(request, None))
+            try:
+                await asyncio.wait_for(started.wait(), 1)
+                self.assertFalse(task.done())
+            finally:
+                release.set()
+            self.assertEqual((await task).status, CoverMirrorStatus.COVER_MIRROR_ERROR)
 
     async def open_cover(self):
         response = await CoverMirrorService().SetAction(
