@@ -139,3 +139,4 @@ de421.bsp
 .vscode/settings.json
 poetry.lock
 .poetry
+/crac_server/dispositivi.ini

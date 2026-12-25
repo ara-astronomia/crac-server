@@ -216,6 +216,25 @@ class IndigoClient:
                 self._connected_devices.add(device)
         return sent
 
+    def connection_state(self, device: str) -> bool | None:
+        """Only explicit switch values on a live bus can signal disconnection."""
+        with self._socket_lock:
+            if self._socket is None:
+                return None
+        prop = self.get_property(device, "CONNECTION", timeout=0)
+        if prop is None or self.seconds_since_last_message(device) > 15:
+            self.send({"getProperties": {"version": 512, "device": device,
+                                         "name": "CONNECTION"}})
+            return None
+        if prop.get("state") not in ("Ok", "Idle"):
+            return None
+        values = {item["name"]: item.get("value") for item in prop.get("items", [])}
+        if values.get("CONNECTED") is True and values.get("DISCONNECTED") is False:
+            return True
+        if values.get("DISCONNECTED") is True and values.get("CONNECTED") is False:
+            return False
+        return None
+
     def is_device_connected(self, device: str, timeout: float = 3.0) -> bool:
         """Tell whether INDIGO already holds the device connected, without
         ever connecting it (unlike connect_device()): the telescope is
