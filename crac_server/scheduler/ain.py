@@ -147,6 +147,10 @@ class Session:
 
     async def start(self, ready):
         script = compile_ain(self.item, self.tag)
+        await self.prepare(script, ready)
+        await self.launch(script)
+
+    async def prepare(self, script, ready, *, native=False):
         required = [('camera', 'FILTER_CCD_LIST')] if self.uses_camera else []
         if 'sequence.select_filter(' in script:
             required.append(('filterwheel', 'FILTER_WHEEL_LIST'))
@@ -174,7 +178,7 @@ class Session:
                 raise AinError(f'Imager Agent · atteso {expected}, selezionato {selected[0]}')
         if 'precise_goto' in self.methods:
             await self.check_solver()
-        if (AGENT,STATE) not in props:
+        if not native and (AGENT,STATE) not in props:
             lib = await asyncio.to_thread(runtime)
             await ready()
             await self.send('newTextVector',RUN,'SCRIPT',lib)
@@ -182,7 +186,7 @@ class Session:
                 if self.get(STATE):
                     break
                 await asyncio.sleep(.05)
-        if self.get(STATE).get('state') not in ('Idle','Ok','Alert'):
+        if (not native or self.get(STATE)) and self.get(STATE).get('state') not in ('Idle','Ok','Alert'):
             raise AinError('Sequencer occupato o non inizializzato')
         await ready()
         if self.uses_mount:
@@ -197,6 +201,8 @@ class Session:
             if process.get('state') not in ('Ok','Idle') or any(values(process).values()):
                 raise AinError('Mount Agent occupato o non disponibile')
             await ready()
+
+    async def launch(self, script):
         self.sent = True
         previous = self.get(RUN)
         await self.send('newTextVector',RUN,'SCRIPT',script)

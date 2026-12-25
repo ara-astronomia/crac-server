@@ -7,6 +7,7 @@ import uuid
 from collections import OrderedDict
 
 from crac_server.scheduler.ain import Session, AinError, compile_ain
+from crac_server.scheduler.native import NativeSession, tasks_for
 from crac_protobuf.scheduler_pb2 import Command, ControlRequest, Run, Validation, Wait
 
 
@@ -36,7 +37,11 @@ def validate(plan):
             error = "Inserire WAIT · Completamento sequenza INDIGO prima di altri comandi"
         elif step.HasField("ain"):
             try:
-                compile_ain(step.ain, "validation")
+                if step.ain.tasks:
+                    tasks_for(step.ain)
+                    result.warnings.append(f"{index}. Scheduler INDIGO · coda vuota e senza hook richiesta")
+                else:
+                    compile_ain(step.ain, "validation")
                 outstanding = step.ain.background
             except ValueError as exc:
                 error = str(exc)
@@ -220,7 +225,9 @@ class Engine:
 
     async def _ain_start(self, item):
         self.run.detail = f"{item.filename} · Connessione allo Scripting Agent"
-        self.ain = Session(self.agents, item)
+        self.ain = NativeSession(self.agents, item) if item.tasks else Session(self.agents, item)
+        if item.tasks:
+            self.run.detail = "Verifica Scheduler Agent"
         await self._ain_ready()
         await self.ain.start(self._ain_ready)
 
