@@ -37,7 +37,7 @@ class ManualService:
         async def guarded(request, context):
             if self.engine.busy:
                 await context.abort(grpc.StatusCode.FAILED_PRECONDITION,
-                                    "Arrestare prima lo Scheduler")
+                                    "Stop the Scheduler first")
             return await method(request, context)
 
         return guarded
@@ -46,7 +46,7 @@ class ManualService:
         if self.engine.busy:
             if request.action not in (0, READ_ACTIONS[self.key]):
                 await context.abort(grpc.StatusCode.FAILED_PRECONDITION,
-                                    "Arrestare prima lo Scheduler")
+                                    "Stop the Scheduler first")
             if self.key == "mount":
                 request.autolight = False
         return await self.service.SetAction(request, context)
@@ -100,7 +100,7 @@ def register(server, services):
         max_age=min(5, emergency.max_reading_age),
         connection=connection, park_ready=park_ready)
     engine = Engine(devices, agents=agents)
-    emergency.on_critical = lambda: engine.stop("Chiusura di emergenza")
+    emergency.on_critical = lambda: engine.stop("Emergency closure")
     add_SchedulerServicer_to_server(SchedulerService(engine), server)
     return engine, {key: ManualService(service, key, engine)
                     for key, service in services.items()}

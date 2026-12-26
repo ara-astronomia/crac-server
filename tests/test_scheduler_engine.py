@@ -2,7 +2,7 @@ import asyncio
 import time
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, Mock, call, patch
 
 import grpc
 from crac_protobuf import button_pb2 as b, cover_mirror_pb2 as m
@@ -128,8 +128,10 @@ class SequenceTests(IsolatedAsyncioTestCase):
         self.devices.issue.assert_awaited_once()
         self.control(Control.RESUME)
         await self.engine.task
-        actions = [item.args[0].action for item in self.devices.issue.await_args_list]
-        self.assertEqual(actions, [C.PARK, C.PANEL_OFF])
+        self.devices.issue.assert_has_awaits([
+            call(C(action=C.PARK), ANY),
+            call(C(action=C.PANEL_OFF), ANY),
+        ])
 
     async def test_emergency_while_paused(self):
         self.engine.start(request(wait(W.MANUAL), command(C.ROOF_OPEN)))
@@ -158,7 +160,7 @@ class SequenceTests(IsolatedAsyncioTestCase):
     async def test_reject_invalid_rpc(self):
         context = AsyncMock()
         await self.service.Start(StartRequest(), context)
-        self.assertEqual(context.abort.await_args.args[0], grpc.StatusCode.INVALID_ARGUMENT)
+        context.abort.assert_awaited_once_with(grpc.StatusCode.INVALID_ARGUMENT, ANY)
 
     async def test_dated_wait_and_command_timeout(self):
         self.engine.command_timeout = .02

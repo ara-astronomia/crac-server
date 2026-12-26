@@ -3,6 +3,7 @@ from unittest import TestCase, IsolatedAsyncioTestCase
 from unittest.mock import Mock, AsyncMock, patch
 
 from crac_protobuf.scheduler_pb2 import AinSequence, Plan, Step, Wait, Command, StartRequest, Run, ControlRequest
+
 from crac_server.scheduler.ain import Session, AinError, compile_ain
 from crac_server.scheduler.engine import Engine, validate
 
@@ -90,7 +91,7 @@ class RecoveryTests(IsolatedAsyncioTestCase):
                     while engine.run.state == Run.RUNNING:
                         await asyncio.sleep(.005)
                     self.assertEqual(engine.run.state,Run.PAUSED)
-                    self.assertIn('diversa',engine.run.detail)
+                    self.assertIn('different',engine.run.detail)
                     engine.control(ControlRequest(run_id=engine.run.run_id,action=ControlRequest.RESUME))
                 await engine.task
         self.assertEqual(engine.run.state,Run.COMPLETED)

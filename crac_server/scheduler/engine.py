@@ -6,9 +6,10 @@ import time
 import uuid
 from collections import OrderedDict
 
+from crac_protobuf.scheduler_pb2 import Command, ControlRequest, Run, Validation, Wait
+
 from crac_server.scheduler.ain import Session, AinError, compile_ain
 from crac_server.scheduler.native import NativeSession, tasks_for
-from crac_protobuf.scheduler_pb2 import Command, ControlRequest, Run, Validation, Wait
 
 
 class Blocked(Exception):
@@ -22,24 +23,24 @@ class InvalidPlan(ValueError):
 def validate(plan):
     result = Validation()
     if not plan.name.strip() or len(plan.name) > 80:
-        result.errors.append("Nome richiesto, massimo 80 caratteri")
+        result.errors.append("Name required, maximum 80 characters")
     if not 1 <= len(plan.steps) <= 500:
-        result.errors.append("Servono da 1 a 500 passaggi")
+        result.errors.append("Between 1 and 500 steps required")
         return result
     earliest = int(time.time() * 1000)
     outstanding = False
     if plan.ByteSize() > 512 * 1024:
-        result.errors.append("Sequenza oltre 512 KiB")
+        result.errors.append("Sequence exceeds 512 KiB")
         return result
     for index, step in enumerate(plan.steps, 1):
         error = None
         if outstanding and not step.HasField("wait"):
-            error = "Inserire WAIT · Completamento sequenza INDIGO prima di altri comandi"
+            error = "Insert WAIT · INDIGO sequence completion before other commands"
         elif step.HasField("ain"):
             try:
                 if step.ain.tasks:
                     tasks_for(step.ain)
-                    result.warnings.append(f"{index}. Scheduler INDIGO · coda vuota e senza hook richiesta")
+                    result.warnings.append(f"{index}. INDIGO Scheduler · empty queue and no hook requested")
                 else:
                     compile_ain(step.ain, "validation")
                 outstanding = step.ain.background
@@ -48,37 +49,37 @@ def validate(plan):
         elif step.HasField("command"):
             cmd = step.command
             if not cmd.action or cmd.action not in Command.Action.values():
-                error = "Comando sconosciuto"
+                error = "Unknown command"
             elif cmd.autolight and cmd.action not in (Command.PARK, Command.FLAT):
-                error = "AutoLight richiede Park o Flat"
+                error = "AutoLight requires Park or Flat"
             elif cmd.action in (Command.ROOF_CLOSE, Command.ROOF_OPEN):
-                result.warnings.append(f"{index}. Verifica posizione e orari di INDIGO")
+                result.warnings.append(f"{index}. Check INDIGO position and schedules")
         else:
             wait = step.wait
             trigger = wait.WhichOneof("trigger")
             if trigger == "condition":
                 if not wait.condition or wait.condition not in Wait.Condition.values():
-                    error = "Condizione sconosciuta"
+                    error = "Unknown condition"
                 elif not wait.timeout_seconds:
-                    error = "Timeout richiesto"
+                    error = "Timeout required"
                 elif wait.condition == Wait.AIN_FINISHED:
                     if not outstanding or wait.require_transition:
-                        error = "WAIT INDIGO richiede una sequenza in corso senza attesa automatica"
+                        error = "INDIGO WAIT requires a running sequence without automatic wait"
                     outstanding = False
                 elif wait.condition == Wait.MANUAL and wait.require_transition:
-                    error = "Conferma manuale incompatibile con transizione"
+                    error = "Manual confirmation incompatible with transition"
             elif wait.timeout_seconds or wait.require_transition:
-                error = "Timeout e transizione richiedono una condizione"
+                error = "Timeout and transition require a condition"
             elif trigger == "delay_seconds" and wait.delay_seconds:
                 earliest += wait.delay_seconds * 1000
             elif trigger == "until_unix_ms" and earliest < wait.until_unix_ms <= 253402300799999:
                 earliest = wait.until_unix_ms
             else:
-                error = "Attesa assente, scaduta o incompatibile con le attese precedenti"
+                error = "Wait missing, expired or incompatible with previous waits"
         if error:
             result.errors.append(f"{index}. {error}")
     if outstanding:
-        result.errors.append("Manca WAIT · Completamento sequenza INDIGO")
+        result.errors.append("Missing WAIT · INDIGO sequence completion")
     result.valid = not result.errors
     return result
 
@@ -112,7 +113,7 @@ class Engine:
     def validate(self, plan):
         result = validate(plan)
         if not self.agents and any(step.HasField("ain") for step in plan.steps):
-            result.errors.append("Agent INDIGO non configurati")
+            result.errors.append("INDIGO Agents not configured")
             result.valid = False
         if self.agents and result.valid:
             self.agents.validate(plan, result)
@@ -121,23 +122,23 @@ class Engine:
     def start(self, request):
         key = request.request_id
         if not key.strip() or len(key) > 128:
-            raise InvalidPlan("Identificativo richiesta mancante o troppo lungo")
+            raise InvalidPlan("Missing or too long request identifier")
         data = request.plan.SerializeToString()
         if key in self.history:
             prior, run = self.history[key]
             if prior != data:
-                raise InvalidPlan("Identificativo già utilizzato per un altro piano")
+                raise InvalidPlan("Identifier already used for another plan")
             return Run.FromString(run.SerializeToString())
         check = self.validate(request.plan)
         if not check.valid:
             raise InvalidPlan("; ".join(check.errors))
         if self.busy or (self.agents and self.agents.saving):
-            raise Blocked("Sequenza già attiva o in arresto")
+            raise Blocked("Sequence already active or stopping")
         self.devices.check()
         if request.quick_action:
             allowed, reason = self.devices.quick_action()
             if request.quick_action != allowed:
-                raise Blocked("Comando non disponibile. " + reason)
+                raise Blocked("Command not available. " + reason)
         self.run = Run(run_id=uuid.uuid4().hex, state=Run.RUNNING, name=request.plan.name,
                        started_unix_ms=int(time.time()*1000))
         self.history[key] = (data, self.run)
@@ -162,9 +163,9 @@ class Engine:
 
     def control(self, request):
         if request.run_id != self.run.run_id or not self.active:
-            raise Blocked("Sequenza non attiva")
+            raise Blocked("Sequence not active")
         if request.action == ControlRequest.STOP:
-            self.stop("Arresto richiesto. Verifica eventuali movimenti in corso.")
+            self.stop("Stop requested. Check any movements in progress.")
         elif request.action == ControlRequest.PAUSE and self.run.state == Run.RUNNING:
             self.run.state = Run.PAUSED
         elif request.action == ControlRequest.RESUME and self.run.state == Run.PAUSED:
@@ -172,7 +173,7 @@ class Engine:
             self.run.state = Run.RUNNING
             self.resume_count += 1
         else:
-            raise Blocked("Transizione non ammessa")
+            raise Blocked("Transition not allowed")
         self.wake.set()
         return self.current()
 
@@ -183,7 +184,7 @@ class Engine:
             self.wake.set()
 
     async def close(self):
-        self.stop("Server in arresto")
+        self.stop("Server shutting down")
         if self.task:
             await self.task
 
@@ -196,7 +197,7 @@ class Engine:
 
     def _check(self):
         if not self.active:
-            raise Blocked("Arresto")
+            raise Blocked("Stopped")
         self.devices.check()
         if self.ain and self.ain.uses_mount and self.ain.sent:
             self.devices.check_ain_mount()
@@ -224,10 +225,10 @@ class Engine:
             self.devices.check_ain_mount(starting=True)
 
     async def _ain_start(self, item):
-        self.run.detail = f"{item.filename} · Connessione allo Scripting Agent"
+        self.run.detail = f"{item.filename} · Connecting to the Scripting Agent"
         self.ain = NativeSession(self.agents, item) if item.tasks else Session(self.agents, item)
         if item.tasks:
-            self.run.detail = "Verifica Scheduler Agent"
+            self.run.detail = "Checking Scheduler Agent"
         await self._ain_ready()
         await self.ain.start(self._ain_ready)
 
@@ -252,7 +253,7 @@ class Engine:
                 self.ain = None
                 return
             if remaining is not None and remaining <= 0:
-                await self._pause("Timeout INDIGO · Riprendi per continuare l’attesa")
+                await self._pause("INDIGO timeout · Resume to continue waiting")
                 remaining = timeout
                 continue
             await self._tick(self.interval)
@@ -260,6 +261,8 @@ class Engine:
                 remaining -= time.monotonic() - start
 
     async def _ain_step(self, step):
+        """After a send failure, resume only queries the original execution:
+        launch stays false once the script was sent, so it is never reissued."""
         launch = step.HasField("ain")
         force = False
         while True:
@@ -272,16 +275,15 @@ class Engine:
                 return
             except AinError as exc:
                 self._check()
-                # Once sent, resume only queries the original execution.
                 launch = not self.ain.sent
                 force = not launch
-                help_text = ("Correggi e premi Riprendi per tentare l’avvio." if launch else
-                             "Riprendi richiede lo stato a INDIGO senza ripetere le pose.")
+                help_text = ("Fix and press Resume to retry the launch." if launch else
+                             "Resume queries INDIGO status without repeating the exposures.")
                 await self._pause(f"{self.ain.item.filename} · {exc} · {help_text}")
 
     async def _wait(self, wait):
         if wait.condition == Wait.MANUAL:
-            await self._pause("Conferma manuale richiesta · Riprendi per proseguire")
+            await self._pause("Manual confirmation requested · Resume to continue")
             return
         armed = not wait.require_transition
         remaining = wait.timeout_seconds or wait.delay_seconds
@@ -297,7 +299,7 @@ class Engine:
                         break
                     except AinError as exc:
                         self._check()
-                        await self._pause(f"{self.ain.item.filename} · {exc} · Verifica Ain")
+                        await self._pause(f"{self.ain.item.filename} · {exc} · Check Ain")
                         force = True
             if wait.HasField("until_unix_ms"):
                 remaining = wait.until_unix_ms / 1000 - time.time()
@@ -308,7 +310,7 @@ class Engine:
             if remaining <= 0:
                 if not wait.condition:
                     return
-                await self._pause("Timeout · Riprendi per riprovare la stessa attesa")
+                await self._pause("Timeout · Resume to retry the same wait")
                 remaining = wait.timeout_seconds
                 armed = not wait.require_transition
                 self.run.detail = Wait.Condition.Name(wait.condition)
@@ -338,7 +340,7 @@ class Engine:
 
             if command.action in ACTIONS:
                 if not self.agents:
-                    raise Blocked("Agent INDIGO non configurati")
+                    raise Blocked("INDIGO Agents not configured")
                 await self.agents.issue(command.action, self._ready,
                                         self.devices.check_agent_action)
                 while True:
@@ -371,19 +373,19 @@ class Engine:
             await self._ready()
             self.run.step_fraction = 1
             self.run.state = Run.COMPLETED
-            self.run.detail = "Sequenza completata"
+            self.run.detail = "Sequence completed"
         except Exception as exc:
             if self.active:
                 logging.getLogger(__name__).exception("Sequence failed")
                 self.run.state = Run.FAILED
                 self.run.detail = str(exc) if isinstance(exc, (Blocked, AinError)) else (
-                    "Timeout comando" if isinstance(exc, TimeoutError) else "Errore dispositivo")
+                    "Command timeout" if isinstance(exc, TimeoutError) else "Device error")
         finally:
             if self.ain is not None:
                 try:
                     await self.ain.control(abort=True)
                 except AinError:
-                    self.run.detail += " · Arresto INDIGO non confermato"
+                    self.run.detail += " · INDIGO stop not confirmed"
                 finally:
                     self.ain = None
             self.devices.finish()

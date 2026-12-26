@@ -1,6 +1,8 @@
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock
+
 from crac_protobuf.scheduler_pb2 import AinSequence, IndigoTask
+
 from crac_server.scheduler.native import (
     tasks_for, NativeSession, AinError, START, TASKS, CURRENT, STATE, PROGRESS, HOOKS, ROLES, ADD)
 
@@ -36,7 +38,7 @@ class TestNative(IsolatedAsyncioTestCase):
 
     def test_duplicate(self):
         self.item.tasks.add(filename='other.task',source=SOURCE)
-        with self.assertRaisesRegex(ValueError,'duplicato'):
+        with self.assertRaisesRegex(ValueError,'Duplicated'):
             tasks_for(self.item)
 
     async def test_preserve_existing_queue(self):
@@ -45,7 +47,7 @@ class TestNative(IsolatedAsyncioTestCase):
             TASKS:prop(**{'1':'existing'}), ADD:prop(), HOOKS:prop(),
             ROLES:prop(SCRIPTING='Scripting Agent',IMAGER='Imager Agent',MOUNT='Mount Agent')})
         s.write=AsyncMock()
-        with self.assertRaisesRegex(AinError,'Coda'):
+        with self.assertRaisesRegex(AinError,'queue'):
             await s.start(AsyncMock())
         s.write.assert_not_called()
 

@@ -52,28 +52,28 @@ class Observatory:
         self.sent_at = 0
 
     def check(self):
-        require(not self.emergency(), "Chiusura di emergenza attiva")
+        require(not self.emergency(), "Emergency closure active")
 
     def quick_action(self):
         """Offer at most one shortcut based on current physical state."""
         if self.emergency():
-            return pb.QUICK_NONE, "Chiusura di emergenza attiva"
+            return pb.QUICK_NONE, "Emergency closure active"
         roof = self._roof()
         if roof not in (r.ROOF_OPENED, r.ROOF_CLOSED):
-            return pb.QUICK_NONE, "Tetto in movimento o stato incerto"
+            return pb.QUICK_NONE, "Roof moving or state uncertain"
         if self.switches["FLAT_LIGHT"].get_status() != b.OFF:
-            return pb.QUICK_NONE, "Verifica che il pannello Flat sia spento"
+            return pb.QUICK_NONE, "Check that the Flat panel is off"
         if (roof == r.ROOF_CLOSED and not self.mount.polling and
                 all(self.switches[k].get_status() == b.OFF for k in ("TELE_SWITCH", "CCD_SWITCH"))):
             if self.blocked():
-                return pb.QUICK_NONE, "Meteo o UPS non consentono l’apertura"
-            return pb.QUICK_OPEN, "Osservatorio chiuso"
+                return pb.QUICK_NONE, "Weather or UPS do not allow opening"
+            return pb.QUICK_OPEN, "Observatory closed"
         if self._readable() and self.mount.speed in (t.SPEED_TRACKING, t.SPEED_NOT_TRACKING):
             if roof == r.ROOF_OPENED:
-                return pb.QUICK_CLOSE, "Tetto aperto"
+                return pb.QUICK_CLOSE, "Roof open"
             if self.mount.status in (t.FLATTER, t.PARKED) and self.mount.aa_coords.alt <= self.max_alt:
-                return pb.QUICK_CLOSE, "Tetto chiuso · completa lo spegnimento"
-        return pb.QUICK_NONE, "Verifica alimentatori, connessione e posizione del telescopio"
+                return pb.QUICK_CLOSE, "Roof closed · complete the shutdown"
+        return pb.QUICK_NONE, "Check power supplies, connection and telescope position"
 
     def _roof(self):
         return r.ROOF_ERROR if self.roof.sensors_inconsistent else self.roof.get_status()
@@ -110,7 +110,7 @@ class Observatory:
                 return None
             return status == (r.ROOF_OPENED if kind == W.ROOF_OPENED else r.ROOF_CLOSED)
         if kind in (W.MIRROR_OPENED, W.MIRROR_CLOSED):
-            require(self.mirror is not None, "Specchio escluso dal test. Ricrea la macro.")
+            require(self.mirror is not None, "Mirror excluded from the test. Recreate the macro.")
             if not self._on("TELE_SWITCH"):
                 return None
             status = await asyncio.to_thread(self.mirror.get_status)
@@ -143,97 +143,97 @@ class Observatory:
             return mount.speed == t.SPEED_TRACKING
         if kind == W.UNTRACKED:
             return mount.speed == t.SPEED_NOT_TRACKING
-        raise Blocked("Condizione non supportata")
+        raise Blocked("Unsupported condition")
 
     def check_ain_mount(self, starting=False):
         self.check()
-        require(self._roof() == r.ROOF_OPENED, "Movimenti Ain: tetto non completamente aperto")
-        require(not self.blocked(), "Movimenti Ain bloccati da meteo o UPS")
-        require(self.switches["FLAT_LIGHT"].get_status() == b.OFF, "Pannello Flat non spento")
+        require(self._roof() == r.ROOF_OPENED, "Ain movements: roof not fully open")
+        require(not self.blocked(), "Ain movements blocked by weather or UPS")
+        require(self.switches["FLAT_LIGHT"].get_status() == b.OFF, "Flat panel not off")
         require(self._readable() and not self.mount.movement_failed,
-                "Telemetria della montatura non disponibile")
+                "Mount telemetry not available")
         if starting:
             require(self.mount.speed in (t.SPEED_TRACKING, t.SPEED_NOT_TRACKING),
-                    "Montatura già in movimento")
+                    "Mount already moving")
 
     def check_agent_action(self, key, connect):
         self.check()
         if key == "mount":
-            require(self._on("TELE_SWITCH"), "Alimentatore telescopio spento")
+            require(self._on("TELE_SWITCH"), "Telescope power supply off")
             if not connect:
-                require(self._roof() == r.ROOF_CLOSED, "Prima chiudere il tetto")
-                require(not self._on("FLAT_LIGHT"), "Pannello Flat ancora attivo")
+                require(self._roof() == r.ROOF_CLOSED, "Close the roof first")
+                require(not self._on("FLAT_LIGHT"), "Flat panel still on")
                 require(all(s == c.CURTAIN_DISABLED for s in self._curtains()),
-                        "Tende non disattivate")
+                        "Curtains not disabled")
                 if self.mount.polling:
-                    require(self._safe(), "Posizione montatura non confermata")
+                    require(self._safe(), "Mount position not confirmed")
         elif connect:
-            require(self._on("CCD_SWITCH"), "Alimentatore CCD spento")
+            require(self._on("CCD_SWITCH"), "CCD power supply off")
 
     async def issue(self, command, check):
         self.check()
         action = command.action
         roof = self._roof()
         if action in OPENING:
-            require(not self.blocked(), "Meteo o UPS non consentono l'apertura")
+            require(not self.blocked(), "Weather or UPS do not allow opening")
         if action in SHUTDOWN:
-            require(roof == r.ROOF_CLOSED, "Prima chiudere il tetto")
-            require(not self._on("FLAT_LIGHT"), "Pannello Flat ancora attivo")
+            require(roof == r.ROOF_CLOSED, "Close the roof first")
+            require(not self._on("FLAT_LIGHT"), "Flat panel still on")
             require(all(s == c.CURTAIN_DISABLED for s in self._curtains()),
-                    "Tende non disattivate")
+                    "Curtains not disabled")
         if action in (C.TELE_POWER_OFF, C.CCD_POWER_OFF) and self.mount.polling:
-            require(self._safe(), "Disconnettere CRaC o verificare la montatura")
+            require(self._safe(), "Disconnect CRaC or check the mount")
         if action == C.TELE_POWER_OFF and self._on("TELE_SWITCH"):
             if self.mirror is not None:
-                require(await self.condition(W.MIRROR_CLOSED), "Specchio non confermato chiuso")
+                require(await self.condition(W.MIRROR_CLOSED), "Mirror not confirmed closed")
             check()
-            require(self._roof() == r.ROOF_CLOSED, "Tetto non chiuso")
+            require(self._roof() == r.ROOF_CLOSED, "Roof not closed")
         if action in SWITCHES:
             name, goal = SWITCHES[action]
             if action == C.PANEL_ON:
-                require(await self.condition(W.FLAT_POSITION), "Telescopio fuori Flat")
+                require(await self.condition(W.FLAT_POSITION), "Telescope out of Flat position")
             if action == C.TELE_POWER_OFF and self.mount.polling:
-                raise Blocked("Disconnettere CRaC prima di togliere alimentazione")
+                raise Blocked("Disconnect CRaC before removing power")
             request = b.ButtonRequest(type=b.ButtonType.Value(name),
                                       action=b.TURN_ON if goal == b.ON else b.TURN_OFF)
             await self.services["button"].SetAction(request, None)
         elif action == C.DISCONNECT:
             await asyncio.to_thread(self.mount.polling_end)
         elif action == C.CONNECT:
-            require(self._on("TELE_SWITCH"), "Alimentatore telescopio spento")
+            require(self._on("TELE_SWITCH"), "Telescope power supply off")
             self.mount.polling_start()
         elif action in (C.FLAT, C.PARK):
             if action == C.PARK and self.mount.status == t.PARKED:
-                require(self._readable(), "Telemetria del PARK non disponibile")
+                require(self._readable(), "PARK telemetry not available")
                 self.sent_at = 0
                 return
             require(self._readable() and self.mount.speed in (
-                t.SPEED_TRACKING, t.SPEED_NOT_TRACKING), "Montatura non disponibile")
+                t.SPEED_TRACKING, t.SPEED_NOT_TRACKING), "Mount not available")
             require(roof == r.ROOF_OPENED or (
                 action == C.PARK and roof == r.ROOF_CLOSED and
                 self.mount.status in (t.FLATTER, t.PARKED) and
                 self.mount.aa_coords.alt <= self.max_alt),
-                "Posizione del tetto incompatibile")
+                "Roof position incompatible")
             request = t.TelescopeRequest(action=t.PARK_POSITION if action == C.PARK
                                          else t.FLAT_POSITION)
             await self.services["mount"].SetAction(request, None)
             self.sent_at = monotonic()
         elif action in (C.ROOF_OPEN, C.ROOF_CLOSE):
             opening = action == C.ROOF_OPEN
-            require(self._safe(), "Posizione o velocità non sicura per il tetto")
+            require(self._safe(), "Position or speed not safe for the roof")
             require(all(s == c.CURTAIN_DISABLED for s in self._curtains()),
-                    "Tende non disattivate")
+                    "Curtains not disabled")
             if roof == (r.ROOF_OPENED if opening else r.ROOF_CLOSED):
                 return
             require(roof == (r.ROOF_CLOSED if opening else r.ROOF_OPENED),
-                    "Stato tetto non valido")
+                    "Invalid roof state")
             response = await self.services["roof"].SetAction(
                 r.RoofRequest(action=r.OPEN if opening else r.CLOSE), None)
             require(response.status == (r.ROOF_OPENING if opening else r.ROOF_CLOSING),
-                    "Movimento tetto rifiutato")
+                    "Roof movement refused")
         elif action in (C.MIRROR_OPEN, C.MIRROR_CLOSE):
-            require(self.mirror is not None, "Specchio escluso dal test. Ricrea la macro.")
-            require(self._on("TELE_SWITCH"), "Alimentatore telescopio spento")
+            require(self.mirror is not None, "Mirror excluded from the test. Recreate the macro.")
+            require(self._on("TELE_SWITCH"), "Telescope power supply off")
             opening = action == C.MIRROR_OPEN
             status = await asyncio.to_thread(self.mirror.get_status)
             check()
@@ -242,20 +242,20 @@ class Observatory:
             if status == (m.COVER_MIRROR_OPENED if opening else m.COVER_MIRROR_CLOSED):
                 return
             require(status == (m.COVER_MIRROR_CLOSED if opening else m.COVER_MIRROR_OPENED),
-                    "Specchio in movimento o stato non disponibile")
+                    "Mirror moving or state unavailable")
             if opening:
-                require(not self.blocked(), "Apertura non consentita")
+                require(not self.blocked(), "Opening not allowed")
             operation = self.mirror.open if opening else self.mirror.close
-            require(await operation(), "Comando specchio non inviato")
+            require(await operation(), "Mirror command not sent")
         elif action in (C.CURTAINS_ENABLE, C.CURTAINS_DISABLE):
             if action == C.CURTAINS_ENABLE:
                 require(roof == r.ROOF_OPENED and self._readable(),
-                        "Attivazione tende non consentita")
+                        "Curtain activation not allowed")
             request = c.CurtainsRequest(action=c.ENABLE if action == C.CURTAINS_ENABLE
                                         else c.DISABLE)
             await self.services["curtains"].SetAction(request, None)
         else:
-            raise Blocked("Comando non supportato")
+            raise Blocked("Unsupported command")
 
     async def confirmed(self, command):
         action = command.action
@@ -270,7 +270,7 @@ class Observatory:
         if action in (C.CURTAINS_DISABLE, C.CURTAINS_ENABLE):
             sides = self._curtains()
             require(not any(s in (0, c.CURTAIN_DANGER, c.CURTAIN_ERROR) for s in sides),
-                    "Errore tende")
+                    "Curtain error")
             if action == C.CURTAINS_DISABLE:
                 return all(s == c.CURTAIN_DISABLED for s in sides)
             return all(s not in (c.CURTAIN_DISABLED, c.CURTAIN_DISABLING) for s in sides)
@@ -279,9 +279,9 @@ class Observatory:
                 self._light(self.mount.speed == t.SPEED_SLEWING)
             if self.mount.seconds_since_last_reading() > monotonic() - self.sent_at:
                 return False
-            require(not self.mount.movement_failed, "Movimento montatura fallito")
+            require(not self.mount.movement_failed, "Mount movement failed")
         if action in (C.ROOF_CLOSE, C.ROOF_OPEN):
-            require(self._roof() not in (r.ROOF_ERROR, r.ROOF_DANGER), "Errore tetto")
+            require(self._roof() not in (r.ROOF_ERROR, r.ROOF_DANGER), "Roof error")
         done = await self.condition(TARGETS[action])
         if done and command.autolight:
             self.finish()

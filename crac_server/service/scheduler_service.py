@@ -27,7 +27,7 @@ class SchedulerService(SchedulerServicer):
             await context.abort(grpc.StatusCode.FAILED_PRECONDITION, str(exc))
         except OSError:
             await context.abort(grpc.StatusCode.FAILED_PRECONDITION,
-                                "Impossibile scrivere dispositivi.ini")
+                                "Cannot write dispositivi.ini")
 
     async def Current(self, request, context):
         return self.engine.dashboard()
