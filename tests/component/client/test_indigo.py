@@ -14,8 +14,6 @@ from crac_server.component.client.indigo import (
     _clients,
 )
 
-# setUp patches threading.Thread in the indigo module (same module object):
-# keep the real class for the tests that need actual threads
 RealThread = threading.Thread
 
 
@@ -24,11 +22,26 @@ class TestIndigoClient(unittest.TestCase):
     def setUp(self):
         patcher = patch("crac_server.component.client.indigo.threading.Thread")
         self.addCleanup(patcher.stop)
-        patcher.start()
+        self.thread_cls = patcher.start()
         self.client = IndigoClient(hostname="test-host", port=1234)
         self.client._socket = MagicMock()
         self.sent = []
         self.client._socket.sendall.side_effect = self.sent.append
+
+    def test_init_starts_the_read_and_keepalive_threads(self):
+        self.assertEqual(self.thread_cls.call_count, 2)
+        targets = {c.kwargs["target"] for c in self.thread_cls.call_args_list}
+        self.assertEqual(targets, {self.client._read_loop, self.client._keepalive_loop})
+        for c in self.thread_cls.call_args_list:
+            self.assertTrue(c.kwargs["daemon"])
+        self.assertEqual(self.thread_cls.return_value.start.call_count, 2)
+
+    def _sleep_then_stop_after(self, sleeps, n):
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) >= n:
+                self.client._running = False
+        return fake_sleep
 
     def test_is_device_connected_reads_the_cache_without_asking_indigo(self):
         self.client._handle_message({
@@ -185,7 +198,6 @@ class TestIndigoClient(unittest.TestCase):
         self.client._socket.sendall.side_effect = OSError("boom")
         with self.assertNoLogs("crac_server.component.client.indigo", level=logging.NOTSET):
             self.assertFalse(self.client.send({"foo": "bar"}, log=False))
-        # the dead socket is still dropped, just silently
         self.assertIsNone(self.client._socket)
 
     def test_send_holds_the_send_lock_while_writing_to_the_socket(self):
@@ -198,21 +210,30 @@ class TestIndigoClient(unittest.TestCase):
         self.assertTrue(self.client.send({"foo": "bar"}))
         self.assertEqual(lock_states, [True])
 
-    def test_concurrent_sends_all_arrive_whole(self):
-        threads = [
-            RealThread(target=self.client.send, args=({"n": i},))
-            for i in range(8)
-        ]
+    def test_concurrent_sends_do_not_interleave_payloads(self):
+        wire = bytearray()
+        barrier = threading.Barrier(8)
+
+        def chunked_sendall(payload):
+            half = len(payload) // 2
+            wire.extend(payload[:half])
+            time.sleep(0)
+            wire.extend(payload[half:])
+
+        def send_n(i):
+            barrier.wait()
+            self.client.send({"n": i})
+
+        self.client._socket.sendall.side_effect = chunked_sendall
+        threads = [RealThread(target=send_n, args=(i,)) for i in range(8)]
         for t in threads:
             t.start()
         for t in threads:
             t.join(timeout=5)
-        self.assertEqual(len(self.sent), 8)
-        # ogni payload è arrivato intero: un solo oggetto JSON + newline
-        for payload in self.sent:
-            self.assertTrue(payload.endswith(b"\n"))
-            self.assertEqual(payload.count(b"\n"), 1)
-        self.assertEqual(sorted(json.loads(p.decode("utf-8"))["n"] for p in self.sent), list(range(8)))
+        lines = bytes(wire).split(b"\n")
+        self.assertEqual(lines[-1], b"")
+        payloads = [json.loads(line) for line in lines[:-1]]
+        self.assertEqual(sorted(p["n"] for p in payloads), list(range(8)))
 
     def test_a_command_dropped_for_lack_of_connection_is_logged(self):
         self.client._socket = None
@@ -242,20 +263,14 @@ class TestIndigoClient(unittest.TestCase):
         self.assertIn("Dev", self.client._connected_devices)
 
     def test_keepalive_targets_a_nonexistent_device(self):
-        # senza "device" il server responderebbe con tutte le proprieta'
-        # di tutti i device, azzerando il clock del silenzio (LOST mai
-        # rilevato): con device fittizio il server non risponde
         self.assertEqual(KEEPALIVE_SCRIPT, {"getProperties": {"version": 512, "device": "CRAC-KEEPALIVE"}})
-        self.assertTrue(self.client._send_keepalive())
+        with self.assertNoLogs("crac_server.component.client.indigo", level=logging.NOTSET):
+            self.assertTrue(self.client._send_keepalive())
         self.assertEqual(len(self.sent), 1)
-        self.assertEqual(
-            json.loads(self.sent[0].decode("utf-8")),
-            {"getProperties": {"version": 512, "device": "CRAC-KEEPALIVE"}},
-        )
+        self.assertEqual(json.loads(self.sent[0].decode("utf-8")), KEEPALIVE_SCRIPT)
         self.assertTrue(self.sent[0].endswith(b"\n"))
 
     def test_keepalive_without_a_server_reply_does_not_reset_seconds_since_last_message(self):
-        # simula la risposta vuota al keepalive: nessun messaggio arriva
         self.client._handle_message({
             "defSwitchVector": {"device": "Mount", "name": "P", "items": []}
         })
@@ -264,8 +279,9 @@ class TestIndigoClient(unittest.TestCase):
             self.client._last_message_at = old
             self.client._last_message_at_by_device["Mount"] = old
 
-        self.assertTrue(self.client._send_keepalive())
-        # i timestamp restano quelli dei messaggi reali, non si azzerano
+        with patch.object(self.client, "_handle_message") as handle:
+            self.assertTrue(self.client._send_keepalive())
+        handle.assert_not_called()
         self.assertGreaterEqual(self.client.seconds_since_last_message(), 300.0)
         self.assertGreaterEqual(self.client.seconds_since_last_message("Mount"), 300.0)
 
@@ -277,54 +293,42 @@ class TestIndigoClient(unittest.TestCase):
 
     def test_keepalive_loop_sends_at_the_keepalive_interval_until_stopped(self):
         sleeps = []
-
-        def fake_sleep(seconds):
-            sleeps.append(seconds)
-            if len(sleeps) >= 3:
-                self.client._running = False
-
-        with patch("crac_server.component.client.indigo.time.sleep", side_effect=fake_sleep):
+        with patch("crac_server.component.client.indigo.time.sleep",
+                   side_effect=self._sleep_then_stop_after(sleeps, 3)):
             self.client._keepalive_loop()
 
-        self.assertEqual(sleeps, [KEEPALIVE_INTERVAL] * 3)
+        self.assertEqual(sleeps, [2.5] * 3)
+        self.assertLess(KEEPALIVE_INTERVAL, 5.0)
         keepalives = [m for m in self.sent if b"getProperties" in m]
         self.assertEqual(len(keepalives), 2)
         for payload in keepalives:
-            self.assertEqual(
-                json.loads(payload.decode("utf-8")),
-                {"getProperties": {"version": 512, "device": "CRAC-KEEPALIVE"}},
-            )
+            self.assertEqual(json.loads(payload.decode("utf-8")), KEEPALIVE_SCRIPT)
 
     def test_keepalive_loop_survives_a_keepalive_exception(self):
         sleeps = []
         calls = []
-
-        def fake_sleep(seconds):
-            sleeps.append(seconds)
-            if len(sleeps) >= 3:
-                self.client._running = False
 
         def flaky_keepalive():
             calls.append(1)
             if len(calls) == 1:
                 raise RuntimeError("boom")
 
-        with patch("crac_server.component.client.indigo.time.sleep", side_effect=fake_sleep), \
+        with patch("crac_server.component.client.indigo.time.sleep",
+                   side_effect=self._sleep_then_stop_after(sleeps, 3)), \
                 patch.object(self.client, "_send_keepalive", side_effect=flaky_keepalive):
             with self.assertLogs("crac_server.component.client.indigo", level="ERROR") as logs:
                 self.client._keepalive_loop()
 
-        # l'eccezione non uccide il thread: il loop continua e logga
         self.assertEqual(len(calls), 2)
-        self.assertTrue(any("boom" in r.getMessage() or "Keepalive" in r.getMessage() for r in logs.records))
+        self.assertIn("Keepalive round failed", logs.output[0])
+        self.assertIsNotNone(logs.records[0].exc_info)
 
-    def test_read_loop_reconnects_after_the_server_closes_the_connection_and_keepalive_resumes(self):
+    def test_read_loop_reconnects_after_the_server_closes_the_connection(self):
         closed_socket = MagicMock()
-        closed_socket.recv.return_value = b""  # peer closed
+        closed_socket.recv.return_value = b""
         self.client._socket = closed_socket
         self.client._running = True
         new_socket = MagicMock()
-        new_socket.sendall.side_effect = self.sent.append
         reconnects = []
 
         def fake_connect():
@@ -339,11 +343,32 @@ class TestIndigoClient(unittest.TestCase):
 
         self.assertEqual(len(reconnects), 1)
         self.assertIs(self.client._socket, new_socket)
-        self.assertTrue(self.client._send_keepalive())
-        self.assertEqual(
-            json.loads(self.sent[-1].decode("utf-8")),
-            {"getProperties": {"version": 512, "device": "CRAC-KEEPALIVE"}},
-        )
+
+    def test_keepalive_loop_resumes_on_the_new_socket_after_a_reconnect(self):
+        first_socket = self.client._socket
+        new_socket = MagicMock()
+        new_socket.sendall.side_effect = self.sent.append
+        sleeps = []
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 2:
+                with self.client._socket_lock:
+                    self.client._socket = None
+            elif len(sleeps) == 3:
+                with self.client._socket_lock:
+                    self.client._socket = new_socket
+            elif len(sleeps) >= 4:
+                self.client._running = False
+
+        with patch("crac_server.component.client.indigo.time.sleep", side_effect=fake_sleep):
+            self.client._keepalive_loop()
+
+        self.assertEqual(first_socket.sendall.call_count, 1)
+        self.assertEqual(new_socket.sendall.call_count, 1)
+        self.assertEqual(len(self.sent), 2)
+        for payload in self.sent:
+            self.assertEqual(json.loads(payload.decode("utf-8")), KEEPALIVE_SCRIPT)
 
 
 class TestGetIndigoClient(unittest.TestCase):
