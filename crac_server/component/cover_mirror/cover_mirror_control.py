@@ -1,3 +1,4 @@
+import asyncio
 import logging
 
 from crac_protobuf.cover_mirror_pb2 import CoverMirrorAction, CoverMirrorStatus
@@ -35,8 +36,10 @@ class CoverMirrorControl():
         self._status_log = StatusLogger(logger, "CoverMirror", CoverMirrorStatus)
 
     async def open(self):
+        """send() blocks on the socket: run it off the event loop so a slow
+        INDIGO bus cannot freeze gRPC RPCs, watches or emergency closure."""
         logger.info(f"Opening mirror cover: {self._name}")
-        return self._client.send({
+        return await asyncio.to_thread(self._client.send, {
             "newSwitchVector": {
                 "device": self._name,
                 "name": "AUX_COVER",
@@ -48,8 +51,9 @@ class CoverMirrorControl():
         })
 
     async def close(self):
+        """Same blocking-send constraint as open()."""
         logger.info(f"Closing mirror cover: {self._name}")
-        return self._client.send({
+        return await asyncio.to_thread(self._client.send, {
             "newSwitchVector": {
                 "device": self._name,
                 "name": "AUX_COVER",
@@ -67,7 +71,7 @@ class CoverMirrorControl():
         Any state other than Ok or Busy - a missing one included - means the
         commanded position cannot be trusted, hence an error."""
         self._client.connect_device(self._name)
-        prop = self._client.get_property(self._name, "AUX_COVER")
+        prop = self._client.get_property(self._name, "AUX_COVER", timeout=0)
         if not prop:
             self._status_log.record(
                 CoverMirrorStatus.COVER_MIRROR_ERROR, ErrorCause.DEVICE_UNREACHABLE,

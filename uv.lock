@@ -67,8 +67,8 @@ sdist = { url = "https://files.pythonhosted.org/packages/f4/14/33067650d3be98987
 
 [[package]]
 name = "crac-protobuf"
-version = "0.1.23"
-source = { git = "https://github.com/ara-astronomia/crac-protobuf?rev=0.1.23#ed2c08a4bf3200ab4ecf0603ffe6ccdeb259e6e2" }
+version = "0.2.0"
+source = { git = "https://github.com/ara-astronomia/crac-protobuf?rev=0.2.0#f22bed22a6abc7a086f9b279015608f0b83d97ef" }
 
 [[package]]
 name = "crac-server"
@@ -78,10 +78,12 @@ dependencies = [
     { name = "astropy" },
     { name = "crac-protobuf" },
     { name = "gpiozero" },
+    { name = "grpcio" },
     { name = "grpcio-tools" },
     { name = "lgpio", marker = "sys_platform == 'linux'" },
     { name = "numpy" },
     { name = "nut2" },
+    { name = "protobuf" },
     { name = "python-dotenv" },
 ]
 
@@ -97,12 +99,14 @@ requires-dist = [
     { name = "astropy", specifier = ">=6.0.0" },
     { name = "autopep8", marker = "extra == 'dev'", specifier = "~=1.6.0" },
     { name = "coverage", marker = "extra == 'dev'", specifier = "~=6.3.2" },
-    { name = "crac-protobuf", git = "https://github.com/ara-astronomia/crac-protobuf?rev=0.1.23" },
+    { name = "crac-protobuf", git = "https://github.com/ara-astronomia/crac-protobuf?rev=0.2.0" },
     { name = "gpiozero", specifier = "~=2.0.1" },
+    { name = "grpcio", specifier = ">=1.80.0" },
     { name = "grpcio-tools" },
     { name = "lgpio", marker = "sys_platform == 'linux'", specifier = "~=0.2.2.0" },
     { name = "numpy", specifier = ">=1.26.0" },
     { name = "nut2", specifier = "~=2.1.1" },
+    { name = "protobuf", specifier = ">=6.31.1" },
     { name = "python-dateutil", marker = "extra == 'dev'", specifier = "~=2.8.2" },
     { name = "python-dotenv", specifier = "~=0.20.0" },
 ]

@@ -63,6 +63,7 @@ class EmergencyClosureProcedure:
         self._status_since = int(time())
         self._triggers = []
         self._critical = set()
+        self.on_critical = None
         self._task = None
         self._started_at = 0.0
         self._cover_mirror_commanded = False
@@ -73,6 +74,8 @@ class EmergencyClosureProcedure:
         starts, resumes or settles the closure. No await in here, so two
         sources can never start two closures."""
         if critical:
+            if self.on_critical is not None:
+                self.on_critical()
             self._critical.add(trigger)
             if trigger not in self._triggers:
                 self._triggers.append(trigger)

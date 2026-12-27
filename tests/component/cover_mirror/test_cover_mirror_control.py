@@ -36,6 +36,7 @@ class TestCoverMirrorControl(unittest.IsolatedAsyncioTestCase):
     def test_get_status_reconnects_device_before_reading(self):
         self.mock_client.get_property.return_value = None
         self.control.get_status()
+        self.mock_client.get_property.assert_called_once_with(self.control._name, "AUX_COVER", timeout=0)
         self.assertEqual(self.mock_client.connect_device.call_count, 2)  # __init__ + get_status
 
     def test_get_status_open(self):

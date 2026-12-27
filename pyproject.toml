@@ -12,7 +12,9 @@ requires-python = ">=3.12,<3.13"
 
 dependencies = [
     # Dipendenza Git: UV le gestisce direttamente se specificate così.
-    "crac-protobuf @ git+https://github.com/ara-astronomia/crac-protobuf@0.1.23",
+    "crac-protobuf @ git+https://github.com/ara-astronomia/crac-protobuf@0.2.0",
+    "protobuf>=6.31.1",
+    "grpcio>=1.80.0",
     
     # Dipendenze PyPI standard
     "grpcio-tools",

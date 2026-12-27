@@ -2,6 +2,7 @@ from configparser import ConfigParser
 from crac_protobuf.telescope_pb2 import (
     AltazimutalCoords,
     TelescopeSpeed,
+    TelescopeStatus,
 )
 from crac_server import config
 from crac_server.component.telescope.telescope import Telescope as TelescopeBase, TelescopeReading
@@ -76,6 +77,14 @@ class Telescope(TelescopeBase):
         telescope_config["coords"] = {'alt': str(aa_coords.alt), 'az': str(aa_coords.az), 'tr': str(tr), 'sl': str(sl), 'error': 0}
         with open(INI_PATH, 'w') as telescope_file:
             telescope_config.write(telescope_file)
+
+    def _retrieve_status(self, aa_coords):
+        """Resolve overlapping park and flat tolerances at the exact flat target."""
+        if (self.polling and aa_coords == self._flat_coordinate and
+                (aa_coords.alt, aa_coords.az) != (Config.getFloat("park_alt", "telescope"),
+                                                 Config.getFloat("park_az", "telescope"))):
+            return TelescopeStatus.FLATTER
+        return super()._retrieve_status(aa_coords)
 
     def _retrieve_aa_coords(self) -> AltazimutalCoords:
         telescope_config = ConfigParser()

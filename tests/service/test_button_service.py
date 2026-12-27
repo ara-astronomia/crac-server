@@ -60,6 +60,18 @@ class TestPowerButtonsAreNeverDisabled(unittest.IsolatedAsyncioTestCase):
 
                         self.assertIs(False, response.button_gui.is_disabled)
 
+    async def test_write_reports_the_readback_after_switching(self):
+        for button in (ButtonType.TELE_SWITCH, ButtonType.CCD_SWITCH):
+            switch = self.buttons[ButtonType.Name(button)]
+            for action, before, after in (
+                (ButtonAction.TURN_ON, ButtonStatus.OFF, ButtonStatus.ON),
+                (ButtonAction.TURN_OFF, ButtonStatus.ON, ButtonStatus.OFF),
+                (ButtonAction.TURN_ON, ButtonStatus.OFF, ButtonStatus.OFF),
+            ):
+                switch.get_status.side_effect = [before, after]
+                response = await self._set_action(button, action)
+                self.assertEqual(response.status, after)
+
     async def test_no_power_button_is_disabled_in_the_status_poll(self):
         response = await ButtonService().GetStatus(None, None)
 
