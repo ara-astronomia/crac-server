@@ -99,7 +99,8 @@ def register(server, services):
         max_alt=Config.getFloat("max_secure_alt", "telescope"),
         max_age=min(5, emergency.max_reading_age),
         connection=connection, park_ready=park_ready)
-    engine = Engine(devices, agents=agents)
+    engine = Engine(devices, agents=agents,
+                    history_path=Path(config_path()).with_name("scheduler_history.json"))
     emergency.on_critical = lambda: engine.stop("Emergency closure")
     add_SchedulerServicer_to_server(SchedulerService(engine), server)
     return engine, {key: ManualService(service, key, engine)

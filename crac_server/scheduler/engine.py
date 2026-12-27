@@ -1,15 +1,25 @@
 """One asynchronous sequence per observatory, owned by the server loop."""
 
 import asyncio
+import hashlib
+import json
 import logging
+import os
+import tempfile
 import time
 import uuid
 from collections import OrderedDict
+from pathlib import Path
+
+from google.protobuf.json_format import MessageToDict, ParseDict, ParseError
 
 from crac_protobuf.scheduler_pb2 import Command, ControlRequest, Run, Validation, Wait
 
 from crac_server.scheduler.ain import Session, AinError, compile_ain
 from crac_server.scheduler.native import NativeSession, tasks_for
+
+HISTORY_TTL_SECONDS = 24 * 3600
+HISTORY_MAX_ENTRIES = 128
 
 
 class Blocked(Exception):
@@ -87,7 +97,8 @@ def validate(plan):
 class Engine:
     """Pause stops advancement. It never reissues or reverses a command."""
 
-    def __init__(self, devices, interval=0.25, command_timeout=300, agents=None):
+    def __init__(self, devices, interval=0.25, command_timeout=300, agents=None,
+                 history_path=None):
         self.ain = None
         self.agents = agents
         self.devices = devices
@@ -96,8 +107,64 @@ class Engine:
         self.run = Run()
         self.task = None
         self.history = OrderedDict()
+        self.history_path = Path(history_path) if history_path else None
         self.wake = asyncio.Event()
         self.resume_count = 0
+        if self.history_path:
+            self._load_history()
+
+    def _load_history(self):
+        """Reload persisted idempotency entries, dropping the expired ones."""
+        try:
+            data = json.loads(self.history_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        now_ms = int(time.time() * 1000)
+        for entry in data.get("entries", []):
+            if now_ms - entry.get("updated_unix_ms", 0) > HISTORY_TTL_SECONDS * 1000:
+                continue
+            try:
+                run = ParseDict(entry["run"], Run())
+                plan_hash = entry["plan_sha256"]
+                request_id = entry["request_id"]
+            except (KeyError, ParseError, TypeError):
+                continue
+            self.history[request_id] = (plan_hash, run)
+
+    def _save_history(self):
+        """Persist the idempotency history atomically, so a retry after a
+        restart returns the original run instead of re-executing the plan."""
+        if not self.history_path:
+            return
+        entries = [{
+            "request_id": key,
+            "plan_sha256": plan_hash,
+            "run": MessageToDict(run, preserving_proto_field_name=True),
+            "updated_unix_ms": int(time.time() * 1000),
+        } for key, (plan_hash, run) in self.history.items()]
+        self.history_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", dir=self.history_path.parent,
+                                         encoding="utf-8", delete=False) as handle:
+            tmp = Path(handle.name)
+            try:
+                json.dump({"version": 1, "entries": entries}, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
+                os.replace(tmp, self.history_path)
+            finally:
+                tmp.unlink(missing_ok=True)
+
+    def _schedule_save(self):
+        """Save off the event loop when one is running (production), inline
+        in synchronous contexts (tests)."""
+        if not self.history_path:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._save_history()
+            return
+        loop.create_task(asyncio.to_thread(self._save_history))
 
     def current(self):
         return Run.FromString(self.run.SerializeToString())
@@ -124,9 +191,10 @@ class Engine:
         if not key.strip() or len(key) > 128:
             raise InvalidPlan("Missing or too long request identifier")
         data = request.plan.SerializeToString()
+        plan_hash = hashlib.sha256(data).hexdigest()
         if key in self.history:
-            prior, run = self.history[key]
-            if prior != data:
+            prior_hash, run = self.history[key]
+            if prior_hash != plan_hash:
                 raise InvalidPlan("Identifier already used for another plan")
             return Run.FromString(run.SerializeToString())
         check = self.validate(request.plan)
@@ -141,9 +209,10 @@ class Engine:
                 raise Blocked("Command not available. " + reason)
         self.run = Run(run_id=uuid.uuid4().hex, state=Run.RUNNING, name=request.plan.name,
                        started_unix_ms=int(time.time()*1000))
-        self.history[key] = (data, self.run)
-        if len(self.history) > 128:
+        self.history[key] = (plan_hash, self.run)
+        if len(self.history) > HISTORY_MAX_ENTRIES:
             self.history.popitem(last=False)
+        self._schedule_save()
         self.wake.clear()
         self.task = asyncio.create_task(self._execute(type(request.plan).FromString(data)))
         return self.current()
@@ -187,6 +256,7 @@ class Engine:
         self.stop("Server shutting down")
         if self.task:
             await self.task
+        await asyncio.to_thread(self._save_history)
 
     async def _tick(self, seconds):
         try:
@@ -389,3 +459,4 @@ class Engine:
                 finally:
                     self.ain = None
             self.devices.finish()
+            await asyncio.to_thread(self._save_history)

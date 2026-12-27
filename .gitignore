@@ -140,3 +140,4 @@ de421.bsp
 poetry.lock
 .poetry
 /crac_server/dispositivi.ini
+/crac_server/scheduler_history.json
