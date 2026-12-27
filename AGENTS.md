@@ -254,9 +254,11 @@ dove ne parlano; per tutto il resto vale la PEP.
 - Docstring e blocchi di commento al massimo di **3 righe**. Dicono cosa fa
   il codice adesso, mai com'era prima né di quanto è migliorato: la storia
   del difetto sta nel commit e nella PR.
-- Docstring, commenti, messaggi di log ed eccezioni in **inglese**. Mai
-  numeri di issue nel codice (`#44`): invecchiano, e il motivo legato a una
-  storia va nel commit o nella PR.
+- Docstring, commenti e messaggi di log in **inglese**. I messaggi che
+  arrivano all'utente (detail delle run, quick_message, errori in UI) sono in
+  **italiano**: lo sono anche le eccezioni che li producono, perché finiscono
+  in `Run.detail`. Mai numeri di issue nel codice (`#44`): invecchiano, e il
+  motivo legato a una storia va nel commit o nella PR.
 - In `config.ini` i commenti servono, perché li legge chi configura il
   servizio: spiegano cablaggi e soglie che il nome della chiave non dice.
   Anche lì in inglese e corti.
