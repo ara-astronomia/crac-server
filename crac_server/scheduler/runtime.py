@@ -37,7 +37,7 @@ class ManualService:
         async def guarded(request, context):
             if self.engine.busy:
                 await context.abort(grpc.StatusCode.FAILED_PRECONDITION,
-                                    "Stop the Scheduler first")
+                                    "Prima ferma lo Scheduler")
             return await method(request, context)
 
         return guarded
@@ -46,7 +46,7 @@ class ManualService:
         if self.engine.busy:
             if request.action not in (0, READ_ACTIONS[self.key]):
                 await context.abort(grpc.StatusCode.FAILED_PRECONDITION,
-                                    "Stop the Scheduler first")
+                                    "Prima ferma lo Scheduler")
             if self.key == "mount":
                 request.autolight = False
         return await self.service.SetAction(request, context)

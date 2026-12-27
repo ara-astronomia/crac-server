@@ -36,7 +36,7 @@ class ServicerErrorMappingTests(IsolatedAsyncioTestCase):
         self.engine.agents.save = AsyncMock(side_effect=OSError("disk full"))
         await self.service.SaveDevices(DeviceSelection(), self.context)
         self.context.abort.assert_awaited_once_with(
-            grpc.StatusCode.FAILED_PRECONDITION, "Cannot write dispositivi.ini")
+            grpc.StatusCode.FAILED_PRECONDITION, "Impossibile scrivere dispositivi.ini")
 
     async def test_save_devices_returns_the_catalog(self):
         catalog = DeviceCatalog(online=True, revision="r1")
@@ -58,10 +58,10 @@ class ServicerErrorMappingTests(IsolatedAsyncioTestCase):
             grpc.StatusCode.FAILED_PRECONDITION, "Sequence already active or stopping")
 
     async def test_control_blocked_is_failed_precondition(self):
-        self.engine.control = Mock(side_effect=Blocked("Sequence not active"))
+        self.engine.control = Mock(side_effect=Blocked("Sequenza non attiva"))
         await self.service.Control(ControlRequest(run_id="x"), self.context)
         self.context.abort.assert_awaited_once_with(
-            grpc.StatusCode.FAILED_PRECONDITION, "Sequence not active")
+            grpc.StatusCode.FAILED_PRECONDITION, "Sequenza non attiva")
 
     async def test_control_returns_the_run(self):
         run = Run(run_id="x", state=Run.PAUSED)

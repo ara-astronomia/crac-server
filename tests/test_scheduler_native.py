@@ -38,7 +38,7 @@ class TestNative(IsolatedAsyncioTestCase):
 
     def test_duplicate(self):
         self.item.tasks.add(filename='other.task',source=SOURCE)
-        with self.assertRaisesRegex(ValueError,'Duplicated'):
+        with self.assertRaisesRegex(ValueError,'duplicato'):
             tasks_for(self.item)
 
     async def test_preserve_existing_queue(self):

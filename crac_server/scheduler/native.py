@@ -19,21 +19,21 @@ def parse_task(file):
     """Parse one .task file into (name, script). Literal calls are rebuilt
     through compile_ain, the same parser used for linear Ain sequences."""
     if not re.fullmatch(r'[^/\\\x00-\x1f]{1,120}\.task', file.filename, re.I) or len(file.source.encode()) > 65536:
-        raise ValueError('Invalid .task file or exceeds 64 KiB')
+        raise ValueError('File .task non valido o supera 64 KiB')
     lines = [line.strip() for line in file.source.lstrip('\ufeff').splitlines() if line.strip()]
     header = {}
     while lines and lines[0].startswith('//'):
         match = re.fullmatch(r'//\s*@([a-z]+)\s+([A-Za-z0-9 ._:,+<>#-]{1,100})', lines.pop(0))
         if not match or match[1] in header or match[1] not in (
                 'task','observer','priority','target','altitude','airmass','duration','pi','project'):
-            raise ValueError('Unsupported or duplicated Task directive')
+            raise ValueError('Direttiva Task non supportata o duplicata')
         header[match[1]] = match[2]
     name = header.get('task')
     if not name or lines[:1] != [INIT] or lines[-1:] != ['sequence.start();']:
-        raise ValueError('Required: @task, Sequence(scheduler_task.name) and sequence.start()')
+        raise ValueError('Obbligatori: @task, Sequence(scheduler_task.name) e sequence.start()')
     if 'target' in header and not re.fullmatch(
             r'(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)? [+-]?(?:[0-8]\d):[0-5]\d:[0-5]\d(?:\.\d+)?', header['target']):
-        raise ValueError('Invalid @target coordinates')
+        raise ValueError('Coordinate @target non valide')
     body = []
     repeat = None
     for line in lines[1:-1]:
@@ -43,7 +43,7 @@ def parse_task(file):
         elif line == '});' and repeat and len(body) > repeat[0]:
             pos, times = repeat
             if pos + times * (len(body)-pos) > 500:
-                raise ValueError('Too many repetitions')
+                raise ValueError('Troppe ripetizioni')
             body.extend(body[pos:] * (times-1))
             repeat = None
         elif line == SLEW and 'target' in header:
@@ -51,9 +51,9 @@ def parse_task(file):
         elif re.match(r'^sequence\.(select_filter|capture_batch|select_frame_type|set_gain|set_offset|wait|set_object_name|select_image_format|abort_on_failure)\(', line):
             body.append(line)
         else:
-            raise ValueError('Unsupported Task statement: ' + line[:60])
+            raise ValueError('Istruzione Task non supportata: ' + line[:60])
     if repeat or not body or len(body) > 500:
-        raise ValueError('Incomplete repeat block or Task too long')
+        raise ValueError('Blocco repeat incompleto o Task troppo lungo')
     literals = [x for x in body if x != SLEW]
     raw = '\n'.join(['var sequence = new Sequence();', *literals, 'sequence.start();'])
     compiled = compile_ain(SimpleNamespace(filename='task.js', source=raw), 'check')
@@ -65,7 +65,7 @@ def parse_task(file):
 
 def tasks_for(item):
     if item.background or item.source or not 1 <= len(item.tasks) <= 32:
-        raise ValueError('INDIGO Scheduler requires 1-32 Tasks with completion wait')
+        raise ValueError('Scheduler INDIGO richiede 1-32 Task con attesa di completamento')
     tasks = {}
     for file in item.tasks:
         try:
@@ -73,7 +73,7 @@ def tasks_for(item):
         except ValueError as exc:
             raise ValueError(f'{file.filename}: {exc}') from exc
         if name.casefold() in tasks:
-            raise ValueError('Duplicated @task name: ' + name)
+            raise ValueError('Nome @task duplicato: ' + name)
         tasks[name.casefold()] = code
     return list(tasks.values())
 
@@ -94,24 +94,24 @@ class NativeSession(Session):
         pairs = [(DEVICE,n) for n in names]
         props = await self.agents.refresh(pairs)
         if any(pair not in props for pair in pairs):
-            raise AinError('Scheduler Agent not detected or incomplete response')
+            raise AinError('Scheduler Agent non rilevato o risposta incompleta')
         return {n:props[DEVICE,n] for n in names}
 
     async def write(self, name, key, value):
         kind = 'newSwitchVector' if isinstance(value,bool) else 'newTextVector'
         vector = dict(device=DEVICE, name=name, items=[dict(name=key,value=value)])
         if not await asyncio.to_thread(self.agents.client.send, {kind:vector}):
-            raise AinError('Send to the Scheduler Agent not confirmed')
+            raise AinError('Invio allo Scheduler Agent non confermato')
 
     async def check_queue(self, count):
         p = await self.snapshot(START, TASKS, HOOKS, ROLES, CURRENT, ADD)
         if p[START].get('state') != 'Ok' or values(p[CURRENT]).get('STATE') != 'IDLE':
-            raise AinError('INDIGO Scheduler already active or not ready')
+            raise AinError('Scheduler INDIGO già attivo o non pronto')
         if any(values(p[HOOKS]).values()):
-            raise AinError('Check the Scheduler hooks in AIN')
+            raise AinError('Controlla gli hook dello Scheduler in AIN')
         for role in ['Scripting','Imager'] + (['Mount'] if self.uses_mount else []):
             if values(p[ROLES]).get(role.upper()) != role+' Agent':
-                raise AinError('Check agent in AIN · '+role)
+                raise AinError("Controlla l'agent in AIN · " + role)
         ids = set(values(p[TASKS])) - {'HEADER'}
         if len(ids) != count or not all(i.isdigit() for i in ids):
             raise AinError('INDIGO queue not empty or modified. Check the Tasks in AIN')

@@ -109,7 +109,7 @@ class AgentDevices:
             vector = data.get((agent, name), {})
             assigned = active(vector)
             result.slots.add(key=key, agent=agent, property=name, selected=self.names[key],
-                             choices=choices(vector), state=vector.get("state", "Offline"),
+                             choices=choices(vector), state=vector.get("state", "Non in linea"),
                              assigned=assigned[0] if len(assigned) == 1 else "")
         result.revision = self.revision()
         return result
@@ -122,9 +122,9 @@ class AgentDevices:
 
     async def save(self, request, engine):
         if self.saving or engine.busy or request.revision != self.revision():
-            raise Blocked("Sequence active or settings changed. Refresh the page.")
+            raise Blocked("Sequenza attiva o impostazioni cambiate. Ricarica la pagina.")
         if set(request.names) != set(FIELDS):
-            raise InvalidPlan("Incomplete selection or unexpected role")
+            raise InvalidPlan("Selezione incompleta o ruolo inatteso")
         self.saving = True
         try:
             result = await self.catalog()
@@ -134,15 +134,15 @@ class AgentDevices:
                     continue
                 value = names[slot.key]
                 if value and value != slot.selected and value not in slot.choices:
-                    raise InvalidPlan("Device not present in the INDIGO list")
+                    raise InvalidPlan("Dispositivo non presente nell'elenco INDIGO")
                 if value != value.strip() or any(ch in value for ch in "\r\n\0"):
-                    raise InvalidPlan("Invalid device name")
+                    raise InvalidPlan("Nome del dispositivo non valido")
                 slot.selected = value
             used = [value for value in names.values() if value]
             if len(used) != len(set(used)):
-                raise InvalidPlan("The same device cannot fill two roles")
+                raise InvalidPlan("Lo stesso dispositivo non può coprire due ruoli")
             if not result.online or engine.busy:
-                raise Blocked("INDIGO unavailable or sequence in progress")
+                raise Blocked("INDIGO non disponibile o sequenza in corso")
             await asyncio.to_thread(self._write, names)
             self.names = dict(mount=self.mount_name, **names)
             result.revision = self.revision()
@@ -152,7 +152,7 @@ class AgentDevices:
 
     def validate(self, plan, result):
         if plan.device_revision and plan.device_revision != self.revision():
-            result.errors.append("Settings changed. Update the devices before starting.")
+            result.errors.append("Impostazioni cambiate. Aggiorna i dispositivi prima di avviare.")
         for index, step in enumerate(plan.steps, 1):
             if not step.HasField("command"):
                 continue
@@ -163,9 +163,9 @@ class AgentDevices:
             if key is None:
                 continue
             if not self.names[key]:
-                result.errors.append(f"Step {index} · Configure {key} in Settings")
+                result.errors.append(f"Passo {index} · Configura {key} in Impostazioni")
             else:
-                result.warnings.append(f"Step {index} · {SLOTS[key][0]} · {self.names[key]}")
+                result.warnings.append(f"Passo {index} · {SLOTS[key][0]} · {self.names[key]}")
         result.valid = not result.errors
 
     async def issue(self, command, ready, guard):
@@ -174,7 +174,7 @@ class AgentDevices:
         agent, name, prop = SLOTS[key]
         device = self.names[key]
         if not device:
-            raise Blocked(f"Device not configured: {key}")
+            raise Blocked(f"Dispositivo non configurato: {key}")
         self.pending = None
         end = time.monotonic() + 120
         while True:
@@ -190,10 +190,10 @@ class AgentDevices:
                 listing = data.get((agent, name), {})
                 connection = data.get((device, "CONNECTION"), {})
                 raise Blocked(
-                    f"INDIGO not ready: {agent} / {device} · "
-                    f"{name}: {listing.get('state', 'no response')} · "
-                    f"Devices: {', '.join(choices(listing)) or 'none'} · "
-                    f"CONNECTION: {connection.get('state', 'no response')}"
+                    f"INDIGO non pronto: {agent} / {device} · "
+                    f"{name}: {listing.get('state', 'nessuna risposta')} · "
+                    f"Dispositivi: {', '.join(choices(listing)) or 'nessuno'} · "
+                    f"CONNECTION: {connection.get('state', 'nessuna risposta')}"
                 )
             if any(data.get(pair) is not self.client.get_property(*pair, 0) for pair in pairs[:2]):
                 await asyncio.sleep(.2)
@@ -206,27 +206,27 @@ class AgentDevices:
                 break
             await asyncio.sleep(.5)
         if v.get("rule") != "OneOfMany" or v.get("perm") != "rw":
-            raise Blocked(f"List not modifiable: {name}")
+            raise Blocked(f"Elenco non modificabile: {name}")
         selected = active(v)
         if selected not in (["NONE"], [device]):
-            raise Blocked(f"{agent}: different assignment, no substitution")
+            raise Blocked(f"{agent}: assegnazione diversa, nessuna sostituzione")
         target = device if connect else "NONE"
         self.pending = ((command.device, command.connect), device, target, time.monotonic())
         if selected == [target]:
             if active(raw) != (["CONNECTED"] if connect else ["DISCONNECTED"]):
-                raise Blocked(f"{device}: physical state incompatible with the list")
+                raise Blocked(f"{device}: stato fisico incompatibile con l'elenco")
             return
         if active(raw) != (["DISCONNECTED"] if connect else ["CONNECTED"]):
-            raise Blocked(f"{device}: direct connection or other Agent")
+            raise Blocked(f"{device}: connessione diretta o altro Agent")
         process = self.get(agent, "AGENT_START_PROCESS")
         if (agent, "AGENT_START_PROCESS") not in data or process.get("state") not in ("Ok", "Idle"):
-            raise Blocked(f"{agent}: process busy or in error")
+            raise Blocked(f"{agent}: processo occupato o in errore")
         if not connect and self.get(agent, prop).get("state") not in ("Ok", "Idle"):
-            raise Blocked(f"{device}: operation in progress")
+            raise Blocked(f"{device}: operazione in corso")
         guard(key, connect)
         if not await asyncio.to_thread(self.client.send, {"newSwitchVector": {
                 "device": agent, "name": name, "items": [{"name": target, "value": True}]}}):
-            raise Blocked(f"Send failed: {name}")
+            raise Blocked(f"Invio fallito: {name}")
 
     async def confirmed(self, command):
         key = DEVICES[command.device]
@@ -234,11 +234,11 @@ class AgentDevices:
         agent, name, prop = SLOTS[key]
         sent, device, target, started = self.pending
         if (command.device, command.connect) != sent or time.monotonic() - started > 140:
-            raise Blocked(f"No confirmation from {agent} for {device}")
+            raise Blocked(f"Nessuna conferma da {agent} per {device}")
         v = self.get(agent, name)
         raw = self.get(device, "CONNECTION")
         if "Alert" in (v.get("state"), raw.get("state")):
-            raise Blocked(f"{agent}: error on {device}")
+            raise Blocked(f"{agent}: errore su {device}")
         if v.get("state") != "Ok" or active(v) != [target]:
             return False
         if raw.get("state") != "Ok" or active(raw) != (["CONNECTED"] if connect else ["DISCONNECTED"]):

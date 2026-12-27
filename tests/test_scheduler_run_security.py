@@ -66,7 +66,7 @@ class IndigoCommandTests(IsolatedAsyncioTestCase):
         self.engine.start(start_request(command(indigo_agent(IndigoAgentCommand.MOUNT, True))))
         await asyncio.wait_for(self.engine.task, 2)
         self.assertEqual(self.engine.run.state, Run.FAILED)
-        self.assertIn("INDIGO Agents not configured", self.engine.run.detail)
+        self.assertIn("Agent INDIGO non configurati", self.engine.run.detail)
 
     async def test_indigo_command_confirmation_timeout_fails_the_run(self):
         self.agents.confirmed = AsyncMock(return_value=False)
@@ -74,7 +74,7 @@ class IndigoCommandTests(IsolatedAsyncioTestCase):
         self.engine.start(start_request(command(indigo_agent(IndigoAgentCommand.MOUNT, True))))
         await asyncio.wait_for(self.engine.task, 2)
         self.assertEqual(self.engine.run.state, Run.FAILED)
-        self.assertEqual(self.engine.run.detail, "Command timeout")
+        self.assertEqual(self.engine.run.detail, "Timeout del comando")
 
 
 class EmergencyStopTests(IsolatedAsyncioTestCase):
@@ -172,4 +172,4 @@ class SessionLifecycleTests(IsolatedAsyncioTestCase):
         with patch("asyncio.sleep", new=AsyncMock()):
             with self.assertRaises(Exception) as ctx:
                 await session.start(AsyncMock())
-        self.assertIn("Launch not confirmed", str(ctx.exception))
+        self.assertIn("Lancio non confermato", str(ctx.exception))

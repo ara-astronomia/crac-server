@@ -94,7 +94,7 @@ class RecoveryTests(IsolatedAsyncioTestCase):
                     while engine.run.state == Run.RUNNING:
                         await asyncio.sleep(.005)
                     self.assertEqual(engine.run.state,Run.PAUSED)
-                    self.assertIn('different',engine.run.detail)
+                    self.assertIn('diversa',engine.run.detail)
                     engine.control(ControlRequest(run_id=engine.run.run_id,action=ControlRequest.RESUME))
                 await engine.task
         self.assertEqual(engine.run.state,Run.COMPLETED)

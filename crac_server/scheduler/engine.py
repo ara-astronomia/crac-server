@@ -24,6 +24,35 @@ from crac_server.scheduler.native import NativeSession, tasks_for
 HISTORY_TTL_SECONDS = 24 * 3600
 HISTORY_MAX_ENTRIES = 128
 
+TELESCOPE_ACTION_LABELS = {
+    t.TELESCOPE_CONNECT: 'Connessione', t.TELESCOPE_DISCONNECT: 'Disconnessione',
+    t.PARK_POSITION: 'Park', t.FLAT_POSITION: 'Posizione Flat',
+}
+ROOF_ACTION_LABELS = {r.OPEN: 'Apertura', r.CLOSE: 'Chiusura'}
+BUTTON_TYPE_LABELS = {
+    b.TELE_SWITCH: 'Alimentatore telescopio', b.CCD_SWITCH: 'Alimentatore CCD',
+    b.FLAT_LIGHT: 'Pannello Flat',
+}
+BUTTON_ACTION_LABELS = {b.TURN_ON: 'Accensione', b.TURN_OFF: 'Spegnimento'}
+CURTAINS_ACTION_LABELS = {c.ENABLE: 'Attivazione', c.DISABLE: 'Disattivazione'}
+MIRROR_ACTION_LABELS = {m.OPEN_COVER_MIRROR: 'Apertura', m.CLOSE_COVER_MIRROR: 'Chiusura'}
+AGENT_DEVICE_LABELS = {
+    IndigoAgentCommand.MOUNT: 'Montatura', IndigoAgentCommand.CAMERA: 'Camera',
+    IndigoAgentCommand.FILTERWHEEL: 'Ruota portafiltri', IndigoAgentCommand.FOCUSER: 'Fuocheggiatore',
+    IndigoAgentCommand.GUIDE_CAMERA: 'Camera guida', IndigoAgentCommand.GUIDER: 'Uscita di guida',
+}
+CONDITION_LABELS = {
+    Wait.INDIGO_AVAILABLE: 'Disponibilità su INDIGO', Wait.CONNECTED: 'Connessione CRaC',
+    Wait.INDIGO_DISCONNECTED: 'Disconnessione da INDIGO', Wait.PARKED: 'Park completato',
+    Wait.FLAT_POSITION: 'Posizione Flat', Wait.SAFE_POSITION: 'Posizione sicura',
+    Wait.TRACKING: 'Tracking attivo', Wait.UNTRACKED: 'Tracking disattivato',
+    Wait.ROOF_OPENED: 'Tetto aperto', Wait.ROOF_CLOSED: 'Tetto chiuso',
+    Wait.MIRROR_OPENED: 'Specchio aperto', Wait.MIRROR_CLOSED: 'Specchio chiuso',
+    Wait.CURTAINS_DOWN: 'Tende abbassate', Wait.MANUAL: 'Conferma manuale',
+    Wait.AIN_FINISHED: 'Completamento sequenza INDIGO',
+}
+TRIGGER_LABELS = {'delay_seconds': 'Attesa temporizzata', 'until_unix_ms': 'Attesa fino a data e ora'}
+
 
 class Blocked(Exception):
     """Execution cannot proceed safely."""
@@ -40,30 +69,30 @@ def _validate_command(cmd, result, index):
         request = cmd.telescope
         if request.action not in (t.TELESCOPE_CONNECT, t.TELESCOPE_DISCONNECT,
                                   t.PARK_POSITION, t.FLAT_POSITION):
-            return "Unknown command"
+            return "Comando sconosciuto"
         if request.autolight and request.action not in (t.PARK_POSITION, t.FLAT_POSITION):
-            return "AutoLight requires Park or Flat"
+            return "AutoLight richiede Park o Flat"
     elif target == "roof":
         if cmd.roof.action not in (r.OPEN, r.CLOSE):
-            return "Unknown command"
-        result.warnings.append(f"{index}. Check INDIGO position and schedules")
+            return "Comando sconosciuto"
+        result.warnings.append(f"{index}. Controlla posizione e schedulazioni INDIGO")
     elif target == "button":
         request = cmd.button
         if (request.type not in (b.TELE_SWITCH, b.CCD_SWITCH, b.FLAT_LIGHT)
                 or request.action not in (b.TURN_ON, b.TURN_OFF)):
-            return "Unknown command"
+            return "Comando sconosciuto"
     elif target == "curtains":
         if cmd.curtains.action not in (c.ENABLE, c.DISABLE):
-            return "Unknown command"
+            return "Comando sconosciuto"
     elif target == "cover_mirror":
         if cmd.cover_mirror.action not in (m.OPEN_COVER_MIRROR, m.CLOSE_COVER_MIRROR):
-            return "Unknown command"
+            return "Comando sconosciuto"
     elif target == "indigo_agent":
         device = cmd.indigo_agent.device
         if not device or device not in IndigoAgentCommand.Device.values():
-            return "Unknown command"
+            return "Comando sconosciuto"
     else:
-        return "Unknown command"
+        return "Comando sconosciuto"
     return None
 
 
@@ -71,45 +100,55 @@ def describe(command):
     """Human-readable label of a DeviceCommand for the run detail."""
     target = command.WhichOneof("target")
     if target == "telescope":
-        return f"Telescope · {t.TelescopeAction.Name(command.telescope.action)}"
+        action = TELESCOPE_ACTION_LABELS.get(
+            command.telescope.action, t.TelescopeAction.Name(command.telescope.action))
+        return f"Telescopio · {action}"
     if target == "roof":
-        return f"Roof · {r.RoofAction.Name(command.roof.action)}"
+        action = ROOF_ACTION_LABELS.get(command.roof.action, r.RoofAction.Name(command.roof.action))
+        return f"Tetto · {action}"
     if target == "button":
         request = command.button
-        return (f"Button · {b.ButtonType.Name(request.type)} "
-                f"{b.ButtonAction.Name(request.action)}")
+        kind = BUTTON_TYPE_LABELS.get(request.type, b.ButtonType.Name(request.type))
+        action = BUTTON_ACTION_LABELS.get(request.action, b.ButtonAction.Name(request.action))
+        return f"{kind} · {action}"
     if target == "curtains":
-        return f"Curtains · {c.CurtainsAction.Name(command.curtains.action)}"
+        action = CURTAINS_ACTION_LABELS.get(
+            command.curtains.action, c.CurtainsAction.Name(command.curtains.action))
+        return f"Tende · {action}"
     if target == "cover_mirror":
-        return f"Cover mirror · {m.CoverMirrorAction.Name(command.cover_mirror.action)}"
+        action = MIRROR_ACTION_LABELS.get(
+            command.cover_mirror.action, m.CoverMirrorAction.Name(command.cover_mirror.action))
+        return f"Specchio · {action}"
     if target == "indigo_agent":
         request = command.indigo_agent
-        verb = "connect" if request.connect else "disconnect"
-        return f"INDIGO agent · {IndigoAgentCommand.Device.Name(request.device)} {verb}"
-    return "Unknown command"
+        verb = "connessione" if request.connect else "disconnessione"
+        device = AGENT_DEVICE_LABELS.get(
+            request.device, IndigoAgentCommand.Device.Name(request.device))
+        return f"Agent INDIGO · {device} · {verb}"
+    return "Comando sconosciuto"
 
 
 def validate(plan):
     result = Validation()
     if not plan.name.strip() or len(plan.name) > 80:
-        result.errors.append("Name required, maximum 80 characters")
+        result.errors.append("Nome obbligatorio, massimo 80 caratteri")
     if not 1 <= len(plan.steps) <= 500:
-        result.errors.append("Between 1 and 500 steps required")
+        result.errors.append("Servono da 1 a 500 passi")
         return result
     earliest = int(time.time() * 1000)
     outstanding = False
     if plan.ByteSize() > 512 * 1024:
-        result.errors.append("Sequence exceeds 512 KiB")
+        result.errors.append("La sequenza supera 512 KiB")
         return result
     for index, step in enumerate(plan.steps, 1):
         error = None
         if outstanding and not step.HasField("wait"):
-            error = "Insert WAIT · INDIGO sequence completion before other commands"
+            error = "Inserisci WAIT · Completamento sequenza INDIGO prima di altri comandi"
         elif step.HasField("ain"):
             try:
                 if step.ain.tasks:
                     tasks_for(step.ain)
-                    result.warnings.append(f"{index}. INDIGO Scheduler · empty queue and no hook requested")
+                    result.warnings.append(f"{index}. Scheduler INDIGO · coda vuota e nessun hook richiesto")
                 else:
                     compile_ain(step.ain, "validation")
                 outstanding = step.ain.background
@@ -122,27 +161,27 @@ def validate(plan):
             trigger = wait.WhichOneof("trigger")
             if trigger == "condition":
                 if not wait.condition or wait.condition not in Wait.Condition.values():
-                    error = "Unknown condition"
+                    error = "Condizione sconosciuta"
                 elif not wait.timeout_seconds:
-                    error = "Timeout required"
+                    error = "Timeout obbligatorio"
                 elif wait.condition == Wait.AIN_FINISHED:
                     if not outstanding or wait.require_transition:
-                        error = "INDIGO WAIT requires a running sequence without automatic wait"
+                        error = "WAIT INDIGO richiede una sequenza in corso senza attesa automatica"
                     outstanding = False
                 elif wait.condition == Wait.MANUAL and wait.require_transition:
-                    error = "Manual confirmation incompatible with transition"
+                    error = "Conferma manuale incompatibile con la transizione"
             elif wait.timeout_seconds or wait.require_transition:
-                error = "Timeout and transition require a condition"
+                error = "Timeout e transizione richiedono una condizione"
             elif trigger == "delay_seconds" and wait.delay_seconds:
                 earliest += wait.delay_seconds * 1000
             elif trigger == "until_unix_ms" and earliest < wait.until_unix_ms <= 253402300799999:
                 earliest = wait.until_unix_ms
             else:
-                error = "Wait missing, expired or incompatible with previous waits"
+                error = "Attesa mancante, scaduta o incompatibile con le attese precedenti"
         if error:
             result.errors.append(f"{index}. {error}")
     if outstanding:
-        result.errors.append("Missing WAIT · INDIGO sequence completion")
+        result.errors.append("Manca WAIT · Completamento sequenza INDIGO")
     result.valid = not result.errors
     return result
 
@@ -233,7 +272,7 @@ class Engine:
     def validate(self, plan):
         result = validate(plan)
         if not self.agents and any(step.HasField("ain") for step in plan.steps):
-            result.errors.append("INDIGO Agents not configured")
+            result.errors.append("Agent INDIGO non configurati")
             result.valid = False
         if self.agents and result.valid:
             self.agents.validate(plan, result)
@@ -242,24 +281,24 @@ class Engine:
     def start(self, request):
         key = request.request_id
         if not key.strip() or len(key) > 128:
-            raise InvalidPlan("Missing or too long request identifier")
+            raise InvalidPlan("Identificativo di richiesta mancante o troppo lungo")
         data = request.plan.SerializeToString()
         plan_hash = hashlib.sha256(data).hexdigest()
         if key in self.history:
             prior_hash, run = self.history[key]
             if prior_hash != plan_hash:
-                raise InvalidPlan("Identifier already used for another plan")
+                raise InvalidPlan("Identificativo già usato per un altro piano")
             return Run.FromString(run.SerializeToString())
         check = self.validate(request.plan)
         if not check.valid:
             raise InvalidPlan("; ".join(check.errors))
         if self.busy or (self.agents and self.agents.saving):
-            raise Blocked("Sequence already active or stopping")
+            raise Blocked("Sequenza già attiva o in arresto")
         self.devices.check()
         if request.quick_action:
             allowed, reason = self.devices.quick_action()
             if request.quick_action != allowed:
-                raise Blocked("Command not available. " + reason)
+                raise Blocked("Comando non disponibile. " + reason)
         self.run = Run(run_id=uuid.uuid4().hex, state=Run.RUNNING, name=request.plan.name,
                        started_unix_ms=int(time.time()*1000))
         self.history[key] = (plan_hash, self.run)
@@ -285,9 +324,9 @@ class Engine:
 
     def control(self, request):
         if request.run_id != self.run.run_id or not self.active:
-            raise Blocked("Sequence not active")
+            raise Blocked("Sequenza non attiva")
         if request.action == ControlRequest.STOP:
-            self.stop("Stop requested. Check any movements in progress.")
+            self.stop("Arresto richiesto. Controlla eventuali movimenti in corso.")
         elif request.action == ControlRequest.PAUSE and self.run.state == Run.RUNNING:
             self.run.state = Run.PAUSED
         elif request.action == ControlRequest.RESUME and self.run.state == Run.PAUSED:
@@ -295,7 +334,7 @@ class Engine:
             self.run.state = Run.RUNNING
             self.resume_count += 1
         else:
-            raise Blocked("Transition not allowed")
+            raise Blocked("Transizione non consentita")
         self.wake.set()
         return self.current()
 
@@ -306,7 +345,7 @@ class Engine:
             self.wake.set()
 
     async def close(self):
-        self.stop("Server shutting down")
+        self.stop("Server in arresto")
         if self.task:
             await self.task
         await asyncio.to_thread(self._save_history)
@@ -320,7 +359,7 @@ class Engine:
 
     def _check(self):
         if not self.active:
-            raise Blocked("Stopped")
+            raise Blocked("Sequenza fermata")
         self.devices.check()
         if self.ain and self.ain.uses_mount and self.ain.sent:
             self.devices.check_ain_mount()
@@ -348,10 +387,10 @@ class Engine:
             self.devices.check_ain_mount(starting=True)
 
     async def _ain_start(self, item):
-        self.run.detail = f"{item.filename} · Connecting to the Scripting Agent"
+        self.run.detail = f"{item.filename} · Connessione allo Scripting Agent"
         self.ain = NativeSession(self.agents, item) if item.tasks else Session(self.agents, item)
         if item.tasks:
-            self.run.detail = "Checking Scheduler Agent"
+            self.run.detail = "Controllo dello Scheduler Agent"
         await self._ain_ready()
         await self.ain.start(self._ain_ready)
 
@@ -376,7 +415,7 @@ class Engine:
                 self.ain = None
                 return
             if remaining is not None and remaining <= 0:
-                await self._pause("INDIGO timeout · Resume to continue waiting")
+                await self._pause("Timeout INDIGO · Riprendi per continuare ad attendere")
                 remaining = timeout
                 continue
             await self._tick(self.interval)
@@ -400,13 +439,13 @@ class Engine:
                 self._check()
                 launch = not self.ain.sent
                 force = not launch
-                help_text = ("Fix and press Resume to retry the launch." if launch else
-                             "Resume queries INDIGO status without repeating the exposures.")
+                help_text = ("Correggi e premi Riprendi per riprovare il lancio." if launch else
+                             "Riprendi interroga lo stato INDIGO senza ripetere le esposizioni.")
                 await self._pause(f"{self.ain.item.filename} · {exc} · {help_text}")
 
     async def _wait(self, wait):
         if wait.condition == Wait.MANUAL:
-            await self._pause("Manual confirmation requested · Resume to continue")
+            await self._pause("Conferma manuale richiesta · Riprendi per continuare")
             return
         armed = not wait.require_transition
         remaining = wait.timeout_seconds or wait.delay_seconds
@@ -422,7 +461,7 @@ class Engine:
                         break
                     except AinError as exc:
                         self._check()
-                        await self._pause(f"{self.ain.item.filename} · {exc} · Check Ain")
+                        await self._pause(f"{self.ain.item.filename} · {exc} · Controlla Ain")
                         force = True
             if wait.HasField("until_unix_ms"):
                 remaining = wait.until_unix_ms / 1000 - time.time()
@@ -433,7 +472,7 @@ class Engine:
             if remaining <= 0:
                 if not wait.condition:
                     return
-                await self._pause("Timeout · Resume to retry the same wait")
+                await self._pause("Timeout · Riprendi per ripetere la stessa attesa")
                 remaining = wait.timeout_seconds
                 armed = not wait.require_transition
                 self.run.detail = Wait.Condition.Name(wait.condition)
@@ -461,7 +500,7 @@ class Engine:
         async with asyncio.timeout(self.command_timeout):
             if command.WhichOneof("target") == "indigo_agent":
                 if not self.agents:
-                    raise Blocked("INDIGO Agents not configured")
+                    raise Blocked("Agent INDIGO non configurati")
                 await self.agents.issue(command.indigo_agent, self._ready,
                                         self.devices.check_agent_action)
                 while True:
@@ -488,25 +527,29 @@ class Engine:
                     self.run.detail = describe(step.command)
                     await self._command(step.command)
                 else:
-                    self.run.detail = (Wait.Condition.Name(step.wait.condition)
-                                       if step.wait.condition else step.wait.WhichOneof("trigger"))
+                    if step.wait.condition:
+                        self.run.detail = CONDITION_LABELS.get(
+                            step.wait.condition, Wait.Condition.Name(step.wait.condition))
+                    else:
+                        trigger = step.wait.WhichOneof("trigger")
+                        self.run.detail = TRIGGER_LABELS.get(trigger, trigger)
                     await self._wait(step.wait)
             await self._ready()
             self.run.step_fraction = 1
             self.run.state = Run.COMPLETED
-            self.run.detail = "Sequence completed"
+            self.run.detail = "Sequenza completata"
         except Exception as exc:
             if self.active:
                 logging.getLogger(__name__).exception("Sequence failed")
                 self.run.state = Run.FAILED
                 self.run.detail = str(exc) if isinstance(exc, (Blocked, AinError)) else (
-                    "Command timeout" if isinstance(exc, TimeoutError) else "Device error")
+                    "Timeout del comando" if isinstance(exc, TimeoutError) else "Errore del dispositivo")
         finally:
             if self.ain is not None:
                 try:
                     await self.ain.control(abort=True)
                 except AinError:
-                    self.run.detail += " · INDIGO stop not confirmed"
+                    self.run.detail += " · Arresto INDIGO non confermato"
                 finally:
                     self.ain = None
             self.devices.finish()

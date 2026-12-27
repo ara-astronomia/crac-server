@@ -40,27 +40,27 @@ def compile_ain(item, tag):
     """Validate and rebuild the script with a unique name visible through
     SEQUENCE_NAME; the tag identifies this run against INDIGO telemetry."""
     if not re.fullmatch(r'[^/\\\x00-\x1f]{1,120}\.js', item.filename, re.I):
-        raise ValueError("Invalid .js file name")
+        raise ValueError("Nome del file .js non valido")
     if len(item.source.encode()) > 65536:
-        raise ValueError("INDIGO file exceeds 64 KiB")
+        raise ValueError("Il file INDIGO supera 64 KiB")
     lines = [s.strip() for s in item.source.lstrip('\ufeff').splitlines()
              if s.strip() and not s.strip().startswith('//')]
     if (len(lines) < 3 or len(lines) > 502 or
             not re.fullmatch(r'(?:var|const|let)\s+sequence\s*=\s*new Sequence\(\);', lines[0])
             or lines[-1] != 'sequence.start();'):
-        raise ValueError("An Ain file with new Sequence() and sequence.start() is required, one statement per line")
+        raise ValueError("Serve un file Ain con new Sequence() e sequence.start(), un'istruzione per riga")
     out = ['(function(){', 'if(indigo_sequencer.sequence != null || '
            '(typeof indigo_sequencer_owner !== "undefined" && indigo_sequencer_owner != null)) '
            'throw new Error("Sequencer busy");', f'var sequence=new Sequence("{tag}");']
     for line in lines[1:-1]:
         match = re.fullmatch(r'sequence\.([a-z_]+)\((.*)\);', line)
         if not match or match[1] not in SIGNATURES:
-            raise ValueError("Unsupported Ain statement: " + line[:60])
+            raise ValueError("Istruzione Ain non supportata: " + line[:60])
         method = match[1]
         try:
             args = json.loads('[' + match[2] + ']')
         except (ValueError, RecursionError):
-            raise ValueError("Invalid parameters: " + method) from None
+            raise ValueError("Parametri non validi: " + method) from None
         signature = SIGNATURES[method]
         valid = len(args) == len(signature)
         for arg, kind in zip(args, signature):
@@ -71,13 +71,13 @@ def compile_ain(item, tag):
                 if kind == 'i':
                     valid &= type(arg) is int and arg >= 0
         if not valid or (method == 'capture_batch' and min(args) <= 0) or (method == 'wait' and args[0] < 0):
-            raise ValueError("Invalid parameters: " + method)
+            raise ValueError("Parametri non validi: " + method)
         if method in ("slew", "precise_goto"):
             ra, dec = args[-2:]
             if not (0 <= ra < 24 and -90 <= dec <= 90):
-                raise ValueError("Invalid Ain coordinates: RA in hours [0,24), DEC in degrees [-90,90]")
+                raise ValueError("Coordinate Ain non valide: RA in ore [0,24), DEC in gradi [-90,90]")
             if method == "precise_goto" and args[0] <= 0:
-                raise ValueError("Precise Goto requires a positive exposure")
+                raise ValueError("Precise Goto richiede un'esposizione positiva")
         out.append(f'sequence.{method}({json.dumps(args,allow_nan=False)[1:-1]});')
     return '\n'.join(out + ['sequence.start();', '})();'])
 
@@ -99,7 +99,7 @@ def runtime():
                 continue
             if len(js) == size and b'Sequence.prototype.capture_batch' in js and b'SEQUENCE_STATE' in js:
                 return js.decode()
-    raise AinError("Sequencer.js missing. Initialize the Ain Sequencer on the Scripting Agent.")
+    raise AinError("Sequencer.js mancante. Inizializza il Sequencer Ain sullo Scripting Agent.")
 
 
 def values(prop):
@@ -129,7 +129,7 @@ class Session:
     async def send(self, kind, name, key, value):
         vector = dict(device=AGENT, name=name, items=[dict(name=key, value=value)])
         if not await asyncio.to_thread(self.agents.client.send, {kind:vector}):
-            raise AinError("Send to the Scripting Agent failed")
+            raise AinError("Invio allo Scripting Agent fallito")
 
     async def check_solver(self):
         names = ('Platesolver Agent', 'Astrometry Agent', 'ASTAP Agent')
@@ -137,14 +137,14 @@ class Session:
         data = await self.agents.refresh(pairs)
         candidates = [d for d in names if 'PRECISE_GOTO' in values(data.get((d,'AGENT_START_PROCESS'), {}))]
         if len(candidates) != 1:
-            raise AinError('Precise Goto requires exactly one local INDIGO solver available')
+            raise AinError('Precise Goto richiede esattamente un solver INDIGO locale disponibile')
         solver = candidates[0]
         if data[solver,'AGENT_START_PROCESS'].get('state') not in ('Ok','Idle'):
-            raise AinError(f'{solver} busy or in error')
+            raise AinError(f'{solver} occupato o in errore')
         related = values(data.get((solver,'FILTER_RELATED_AGENT_LIST'), {}))
         for agent in ('Mount Agent','Imager Agent'):
             if related.get(agent) is not True:
-                raise AinError(f'Precise Goto: connect {agent} to {solver} in Related Agents')
+                raise AinError(f'Precise Goto: connetti {agent} a {solver} in Related Agents')
 
     async def start(self, ready):
         script = compile_ain(self.item, self.tag)
@@ -164,19 +164,19 @@ class Session:
             *(('Imager Agent', name) for _, name in required)
         ])
         if (AGENT,RUN) not in props:
-            raise AinError('Scripting Agent not detected')
+            raise AinError('Scripting Agent non rilevato')
         if props[AGENT,RUN].get('state') == 'Busy':
-            raise AinError('Scripting Agent busy')
+            raise AinError('Scripting Agent occupato')
         if self.uses_camera and props.get(('Imager Agent','AGENT_START_PROCESS'),{}).get('state') not in ('Ok','Idle'):
-            raise AinError('Imager Agent busy or unavailable')
+            raise AinError('Imager Agent occupato o non disponibile')
         for role, prop in required:
             listing = props.get(('Imager Agent', prop), {})
             selected = [k for k, v in values(listing).items() if v is True and k != 'NONE']
             if listing.get('state') != 'Ok' or len(selected) != 1:
-                raise AinError(f'Connect the device in Imager Agent · {prop}')
+                raise AinError(f'Connetti il dispositivo in Imager Agent · {prop}')
             expected = self.agents.names.get(role)
             if expected and selected != [expected]:
-                raise AinError(f'Imager Agent · expected {expected}, selected {selected[0]}')
+                raise AinError(f'Imager Agent · atteso {expected}, selezionato {selected[0]}')
         if 'precise_goto' in self.methods:
             await self.check_solver()
         if not native and (AGENT,STATE) not in props:
@@ -188,7 +188,7 @@ class Session:
                     break
                 await asyncio.sleep(.05)
         if (not native or self.get(STATE)) and self.get(STATE).get('state') not in ('Idle','Ok','Alert'):
-            raise AinError('Sequencer busy or not initialized')
+            raise AinError('Sequencer occupato o non inizializzato')
         await ready()
         if self.uses_mount:
             fresh = await self.agents.refresh(extra)
@@ -198,9 +198,9 @@ class Session:
             if (mount.get('state') != 'Ok' or connection.get('state') != 'Ok'
                     or [k for k,v in values(mount).items() if v is True] != [self.agents.mount_name]
                     or values(connection).get('CONNECTED') is not True):
-                raise AinError('Check the mount connected to the Mount Agent')
+                raise AinError('Controlla la montatura connessa al Mount Agent')
             if process.get('state') not in ('Ok','Idle') or any(values(process).values()):
-                raise AinError('Mount Agent busy or unavailable')
+                raise AinError('Mount Agent occupato o non disponibile')
             await ready()
 
     async def launch(self, script):
@@ -214,25 +214,25 @@ class Session:
             if self.get(RUN) is not previous and self.get(RUN).get('state') == 'Alert':
                 break
             await asyncio.sleep(.05)
-        raise AinError("Launch not confirmed. Check Ain before retrying")
+        raise AinError("Lancio non confermato. Controlla Ain prima di riprovare")
 
     def progress(self):
         state = self.get(STATE)
         name = values(self.get(NAME)).get('NAME')
         if not name:
-            raise AinError("Sequence name missing (SEQUENCE_NAME)")
+            raise AinError("Nome della sequenza mancante (SEQUENCE_NAME)")
         if name != self.tag:
-            raise AinError("The Scripting Agent reports a different sequence")
+            raise AinError("Lo Scripting Agent riporta una sequenza diversa")
         if not state:
-            raise AinError("Sequence state missing (SEQUENCE_STATE)")
+            raise AinError("Stato della sequenza mancante (SEQUENCE_STATE)")
         data = values(state)
         if state.get('state') == 'Alert':
-            raise AinError(values(self.get(FAILURE)).get('MESSAGE') or 'Sequence interrupted by INDIGO')
+            raise AinError(values(self.get(FAILURE)).get('MESSAGE') or 'Sequenza interrotta da INDIGO')
         if state.get('state') not in ('Busy','Ok'):
-            raise AinError('Sequencer state uncertain')
+            raise AinError('Stato del Sequencer incerto')
         completed = state['state'] == 'Ok'
         if completed and (not data.get('PROGRESS_TOTAL') or data.get('PROGRESS') != data['PROGRESS_TOTAL']):
-            raise AinError('Final progress not confirmed by INDIGO')
+            raise AinError('Progresso finale non confermato da INDIGO')
         if data.get('PROGRESS_TOTAL', 0) > 0:
             self.fraction = min(1, max(0, data.get('PROGRESS', 0) / data['PROGRESS_TOTAL']))
         detail = (f"{self.item.filename} · {data.get('PROGRESS',0)}/{data.get('PROGRESS_TOTAL',0)}"
@@ -270,8 +270,8 @@ class Session:
                     "Ain check %s: expected=%s received=%.80r state=%s",
                     attempt + 1, self.tag, name, state.get('state'))
                 if name and name != self.tag:
-                    raise AinError("The Scripting Agent reports a different sequence")
+                    raise AinError("Lo Scripting Agent riporta una sequenza diversa")
             else:
                 missing = [key for key, value in ((NAME, name), (STATE, state)) if not value]
-                raise AinError("INDIGO confirmation missing: " + (", ".join(missing) or "inconsistent data"))
+                raise AinError("Conferma INDIGO mancante: " + (", ".join(missing) or "inconsistent data"))
         return self.progress()

@@ -259,14 +259,14 @@ class DeviceTests(IsolatedAsyncioTestCase):
         self.mount.polling = False
         action, message = self.devices.quick_action()
         self.assertEqual(action, QUICK_NONE)
-        self.assertIn("Power supplies still on", message)
+        self.assertIn("Alimentatori ancora accesi", message)
         self.switches["TELE_SWITCH"].get_status.return_value = b.OFF
         self.switches["CCD_SWITCH"].get_status.return_value = b.ON
         action, message = self.devices.quick_action()
         self.assertEqual(action, QUICK_NONE)
-        self.assertIn("Power supplies still on", message)
+        self.assertIn("Alimentatori ancora accesi", message)
         self.switches["CCD_SWITCH"].get_status.return_value = b.OFF
-        self.assertEqual(self.devices.quick_action(), (QUICK_OPEN, "Observatory closed"))
+        self.assertEqual(self.devices.quick_action(), (QUICK_OPEN, "Osservatorio chiuso"))
 
     async def test_park_alone_is_insufficient(self):
         self.assertTrue(await self.devices.condition(W.PARKED))
