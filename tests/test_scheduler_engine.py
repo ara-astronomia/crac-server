@@ -255,6 +255,19 @@ class DeviceTests(IsolatedAsyncioTestCase):
         self.devices.emergency = lambda: True
         self.assertEqual(action(), QUICK_NONE)
 
+    def test_closed_roof_with_supplies_on_explains_recovery(self):
+        self.mount.polling = False
+        action, message = self.devices.quick_action()
+        self.assertEqual(action, QUICK_NONE)
+        self.assertIn("Power supplies still on", message)
+        self.switches["TELE_SWITCH"].get_status.return_value = b.OFF
+        self.switches["CCD_SWITCH"].get_status.return_value = b.ON
+        action, message = self.devices.quick_action()
+        self.assertEqual(action, QUICK_NONE)
+        self.assertIn("Power supplies still on", message)
+        self.switches["CCD_SWITCH"].get_status.return_value = b.OFF
+        self.assertEqual(self.devices.quick_action(), (QUICK_OPEN, "Observatory closed"))
+
     async def test_park_alone_is_insufficient(self):
         self.assertTrue(await self.devices.condition(W.PARKED))
         self.mount.speed = t.SPEED_SLEWING

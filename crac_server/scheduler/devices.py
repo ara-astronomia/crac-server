@@ -68,8 +68,10 @@ class Observatory:
             return pb.QUICK_NONE, "Roof moving or state uncertain"
         if self.switches["FLAT_LIGHT"].get_status() != b.OFF:
             return pb.QUICK_NONE, "Check that the Flat panel is off"
-        if (roof == r.ROOF_CLOSED and not self.mount.polling and
-                all(self.switches[k].get_status() == b.OFF for k in ("TELE_SWITCH", "CCD_SWITCH"))):
+        if roof == r.ROOF_CLOSED and not self.mount.polling:
+            if not all(self.switches[k].get_status() == b.OFF for k in ("TELE_SWITCH", "CCD_SWITCH")):
+                return pb.QUICK_NONE, ("Power supplies still on · switch them off "
+                                       "from the panel to enable opening")
             if self.blocked():
                 return pb.QUICK_NONE, "Weather or UPS do not allow opening"
             return pb.QUICK_OPEN, "Observatory closed"
