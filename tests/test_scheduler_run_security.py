@@ -2,11 +2,11 @@ import asyncio
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
+from crac_protobuf import roof_pb2 as r, telescope_pb2 as t
 from crac_protobuf.scheduler_pb2 import (
-    AinSequence, Command as C, Plan, Run, StartRequest, Step,
+    AinSequence, DeviceCommand, IndigoAgentCommand, Plan, Run, StartRequest, Step,
 )
 
-from crac_server.scheduler.agents import ACTIONS
 from crac_server.scheduler.ain import Session
 from crac_server.scheduler.engine import Blocked, Engine
 from crac_server.service.emergency_closure import EmergencyClosureProcedure
@@ -17,16 +17,24 @@ STATE = "SEQUENCE_STATE"
 NAME = "SEQUENCE_NAME"
 
 
-def command(action):
-    return Step(command=C(action=action))
+def telescope(action):
+    return DeviceCommand(telescope=t.TelescopeRequest(action=action))
+
+
+def roof(action):
+    return DeviceCommand(roof=r.RoofRequest(action=action))
+
+
+def indigo_agent(device, connect):
+    return DeviceCommand(indigo_agent=IndigoAgentCommand(device=device, connect=connect))
+
+
+def command(cmd):
+    return Step(command=cmd)
 
 
 def start_request(*steps):
     return StartRequest(request_id="test", plan=Plan(name="Night", steps=steps))
-
-
-def indigo_action():
-    return next(iter(ACTIONS))
 
 
 class IndigoCommandTests(IsolatedAsyncioTestCase):
@@ -44,18 +52,18 @@ class IndigoCommandTests(IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.engine.close)
 
     async def test_indigo_command_issues_and_polls_until_confirmed(self):
-        action = indigo_action()
-        self.engine.start(start_request(command(action)))
+        cmd = indigo_agent(IndigoAgentCommand.MOUNT, True)
+        self.engine.start(start_request(command(cmd)))
         await asyncio.wait_for(self.engine.task, 2)
         self.assertEqual(self.engine.run.state, Run.COMPLETED)
         self.agents.issue.assert_awaited_once()
-        self.assertEqual(self.agents.issue.await_args.args[0], action)
+        self.assertEqual(self.agents.issue.await_args.args[0], cmd.indigo_agent)
         self.assertEqual(self.agents.confirmed.await_count, 3)
         self.devices.issue.assert_not_awaited()
 
     async def test_indigo_command_without_agents_fails_the_run(self):
         self.engine.agents = None
-        self.engine.start(start_request(command(indigo_action())))
+        self.engine.start(start_request(command(indigo_agent(IndigoAgentCommand.MOUNT, True))))
         await asyncio.wait_for(self.engine.task, 2)
         self.assertEqual(self.engine.run.state, Run.FAILED)
         self.assertIn("INDIGO Agents not configured", self.engine.run.detail)
@@ -63,7 +71,7 @@ class IndigoCommandTests(IsolatedAsyncioTestCase):
     async def test_indigo_command_confirmation_timeout_fails_the_run(self):
         self.agents.confirmed = AsyncMock(return_value=False)
         self.engine.command_timeout = 0.05
-        self.engine.start(start_request(command(indigo_action())))
+        self.engine.start(start_request(command(indigo_agent(IndigoAgentCommand.MOUNT, True))))
         await asyncio.wait_for(self.engine.task, 2)
         self.assertEqual(self.engine.run.state, Run.FAILED)
         self.assertEqual(self.engine.run.detail, "Command timeout")
@@ -79,7 +87,7 @@ class EmergencyStopTests(IsolatedAsyncioTestCase):
         devices.confirmed = AsyncMock(return_value=False)
         engine = Engine(devices, interval=0.005, command_timeout=30)
         self.addAsyncCleanup(engine.close)
-        engine.start(start_request(command(C.PARK)))
+        engine.start(start_request(command(telescope(t.PARK_POSITION))))
         await asyncio.sleep(0.02)
         self.assertEqual(engine.run.state, Run.RUNNING)
 
@@ -107,7 +115,7 @@ class BlockedFailureTests(IsolatedAsyncioTestCase):
         devices.confirmed = AsyncMock(return_value=False)
         engine = Engine(devices, interval=0.005, command_timeout=30)
         self.addAsyncCleanup(engine.close)
-        engine.start(start_request(command(C.ROOF_OPEN)))
+        engine.start(start_request(command(roof(r.OPEN))))
         await asyncio.wait_for(engine.task, 2)
         self.assertEqual(engine.run.state, Run.FAILED)
         self.assertIn("Weather or UPS do not allow opening", engine.run.detail)

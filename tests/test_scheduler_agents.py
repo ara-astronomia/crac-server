@@ -4,10 +4,15 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
-from crac_protobuf.scheduler_pb2 import Command, DeviceSelection, Plan, Step
+from crac_protobuf.scheduler_pb2 import (
+    DeviceCommand, DeviceSelection, IndigoAgentCommand, Plan, Step)
 
 from crac_server.scheduler.agents import AgentDevices, FIELDS, SLOTS
 from crac_server.scheduler.engine import Blocked, InvalidPlan, validate
+
+
+def camera_connect():
+    return IndigoAgentCommand(device=IndigoAgentCommand.CAMERA, connect=True)
 
 
 class AgentTests(IsolatedAsyncioTestCase):
@@ -69,7 +74,7 @@ class AgentTests(IsolatedAsyncioTestCase):
         self.assertFalse(self.path.exists())
 
     async def test_missing_role_and_changed_revision(self):
-        plan = Plan(name="test",steps=[Step(command=Command(action=Command.INDIGO_CAMERA_CONNECT))])
+        plan = Plan(name="test", steps=[Step(command=DeviceCommand(indigo_agent=camera_connect()))])
         result = validate(plan)
         self.agents.validate(plan,result)
         self.assertFalse(result.valid)
@@ -83,7 +88,7 @@ class AgentTests(IsolatedAsyncioTestCase):
         await self.agents.save(self.request,self.engine)
         self.vectors["Imager Agent","FILTER_CCD_LIST"]["items"][0]["name"] = "Other"
         with self.assertRaises(Blocked):
-            await self.agents.issue(Command.INDIGO_CAMERA_CONNECT,AsyncMock(),Mock())
+            await self.agents.issue(camera_connect(), AsyncMock(), Mock())
         self.assertFalse(self.writes)
 
     async def test_reuse_selected_camera(self):
@@ -91,12 +96,12 @@ class AgentTests(IsolatedAsyncioTestCase):
         items = self.vectors["Imager Agent","FILTER_CCD_LIST"]["items"]
         items[0]["value"], items[1]["value"] = False,True
         self.vectors[self.camera,"CONNECTION"]["items"][0]["name"] = "CONNECTED"
-        await self.agents.issue(Command.INDIGO_CAMERA_CONNECT,AsyncMock(),Mock())
+        await self.agents.issue(camera_connect(), AsyncMock(), Mock())
         self.assertFalse(self.writes)
 
     async def test_busy_process_prevents_write(self):
         await self.agents.save(self.request,self.engine)
         self.vectors["Imager Agent","AGENT_START_PROCESS"]["state"] = "Busy"
         with self.assertRaises(Blocked):
-            await self.agents.issue(Command.INDIGO_CAMERA_CONNECT,AsyncMock(),Mock())
+            await self.agents.issue(camera_connect(), AsyncMock(), Mock())
         self.assertFalse(self.writes)

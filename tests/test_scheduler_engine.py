@@ -8,7 +8,7 @@ import grpc
 from crac_protobuf import button_pb2 as b, cover_mirror_pb2 as m
 from crac_protobuf import curtains_pb2 as c, roof_pb2 as r, telescope_pb2 as t
 from crac_protobuf.scheduler_pb2 import (
-    Command as C, ControlRequest as Control, CurrentRequest, Plan, Run,
+    ControlRequest as Control, CurrentRequest, DeviceCommand, Plan, Run,
     StartRequest, Step, Wait as W, QUICK_OPEN, QUICK_CLOSE, QUICK_NONE,
 )
 
@@ -17,8 +17,24 @@ from crac_server.scheduler.engine import Engine, InvalidPlan, validate
 from crac_server.service.scheduler_service import SchedulerService
 
 
-def command(action):
-    return Step(command=C(action=action))
+def telescope(action, autolight=False):
+    return DeviceCommand(telescope=t.TelescopeRequest(action=action, autolight=autolight))
+
+
+def button(kind, action):
+    return DeviceCommand(button=b.ButtonRequest(type=kind, action=action))
+
+
+def roof(action):
+    return DeviceCommand(roof=r.RoofRequest(action=action))
+
+
+def mirror(action):
+    return DeviceCommand(cover_mirror=m.CoverMirrorRequest(action=action))
+
+
+def command(cmd):
+    return Step(command=cmd)
 
 
 def wait(kind, transition=False):
@@ -49,7 +65,7 @@ class SequenceTests(IsolatedAsyncioTestCase):
                 await asyncio.sleep(.002)
 
     async def test_shortcut_rechecks_permission_and_excludes_other_clients(self):
-        req = request(command(C.TELE_POWER_ON))
+        req = request(command(button(b.TELE_SWITCH, b.TURN_ON)))
         req.quick_action = QUICK_OPEN
         self.assertEqual(self.engine.dashboard().available_action, QUICK_OPEN)
         self.devices.quick_action.return_value = (QUICK_CLOSE, "Open")
@@ -83,9 +99,10 @@ class SequenceTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.engine.current().step_fraction, 1)
 
     async def test_validation_never_operates_devices(self):
-        invalid = [Step(), command(999), wait(0), Step(wait=W(delay_seconds=0)),
-                   Step(wait=W(until_unix_ms=1)), Step(wait=W(condition=W.PARKED)),
-                   Step(command=C(action=C.CONNECT, autolight=True))]
+        invalid = [Step(), command(DeviceCommand()), command(telescope(t.SYNC)), wait(0),
+                   Step(wait=W(delay_seconds=0)), Step(wait=W(until_unix_ms=1)),
+                   Step(wait=W(condition=W.PARKED)),
+                   command(telescope(t.TELESCOPE_CONNECT, autolight=True))]
         for step in invalid:
             data = request(step)
             self.assertFalse((await self.service.Validate(data.plan, None)).valid)
@@ -98,9 +115,9 @@ class SequenceTests(IsolatedAsyncioTestCase):
         run = await self.service.Start(req, None)
         self.assertEqual(self.engine.start(req).run_id, run.run_id)
         with self.assertRaises(InvalidPlan):
-            self.engine.start(request(command(C.PARK)))
+            self.engine.start(request(command(telescope(t.PARK_POSITION))))
         with self.assertRaises(Blocked):
-            self.engine.start(request(command(C.PARK), key="other"))
+            self.engine.start(request(command(telescope(t.PARK_POSITION)), key="other"))
         await self.until(lambda: self.engine.run.state == Run.PAUSED)
         self.control(Control.RESUME)
         await self.engine.task
@@ -109,7 +126,7 @@ class SequenceTests(IsolatedAsyncioTestCase):
 
     async def test_timeout_pauses_retry_same_condition(self):
         self.devices.condition.return_value = None
-        self.engine.start(request(wait(W.PARKED), command(C.PANEL_OFF)))
+        self.engine.start(request(wait(W.PARKED), command(button(b.FLAT_LIGHT, b.TURN_OFF))))
         await self.until(lambda: self.engine.run.state == Run.PAUSED)
         self.devices.issue.assert_not_called()
         self.devices.condition.return_value = True
@@ -120,7 +137,8 @@ class SequenceTests(IsolatedAsyncioTestCase):
 
     async def test_pause_does_not_repeat_or_advance_command(self):
         self.devices.confirmed.return_value = False
-        self.engine.start(request(command(C.PARK), command(C.PANEL_OFF)))
+        self.engine.start(request(command(telescope(t.PARK_POSITION)),
+                                  command(button(b.FLAT_LIGHT, b.TURN_OFF))))
         await self.until(lambda: self.devices.confirmed.called)
         self.control(Control.PAUSE)
         self.devices.confirmed.return_value = True
@@ -129,12 +147,12 @@ class SequenceTests(IsolatedAsyncioTestCase):
         self.control(Control.RESUME)
         await self.engine.task
         self.devices.issue.assert_has_awaits([
-            call(C(action=C.PARK), ANY),
-            call(C(action=C.PANEL_OFF), ANY),
+            call(telescope(t.PARK_POSITION), ANY),
+            call(button(b.FLAT_LIGHT, b.TURN_OFF), ANY),
         ])
 
     async def test_emergency_while_paused(self):
-        self.engine.start(request(wait(W.MANUAL), command(C.ROOF_OPEN)))
+        self.engine.start(request(wait(W.MANUAL), command(roof(r.OPEN))))
         await self.until(lambda: self.engine.run.state == Run.PAUSED)
         self.engine.stop("Emergency")
         await self.engine.task
@@ -149,7 +167,7 @@ class SequenceTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.engine.run.state, Run.COMPLETED)
 
     async def test_stop_delay_and_stale_control(self):
-        self.engine.start(request(Step(wait=W(delay_seconds=3600)), command(C.ROOF_OPEN)))
+        self.engine.start(request(Step(wait=W(delay_seconds=3600)), command(roof(r.OPEN))))
         await asyncio.sleep(.01)
         with self.assertRaises(Blocked):
             self.engine.control(Control(run_id="wrong", action=Control.STOP))
@@ -166,8 +184,9 @@ class SequenceTests(IsolatedAsyncioTestCase):
         self.engine.command_timeout = .02
         self.devices.confirmed.return_value = False
         target = int(time.time()*1000)+50
-        self.engine.start(request(Step(wait=W(until_unix_ms=target)), command(C.FLAT),
-                                  command(C.PANEL_ON)))
+        self.engine.start(request(Step(wait=W(until_unix_ms=target)),
+                                  command(telescope(t.FLAT_POSITION)),
+                                  command(button(b.FLAT_LIGHT, b.TURN_ON))))
         with self.assertLogs("crac_server.scheduler.engine", level="ERROR"):
             await self.engine.task
         self.assertGreaterEqual(time.time()*1000, target)
@@ -255,7 +274,7 @@ class DeviceTests(IsolatedAsyncioTestCase):
     async def test_mock_without_mirror_keeps_roof_interlock(self):
         self.mount.polling = False
         self.mirror.get_status.return_value = m.COVER_MIRROR_OPENED
-        cmd = C(action=C.TELE_POWER_OFF)
+        cmd = button(b.TELE_SWITCH, b.TURN_OFF)
         with self.assertRaises(Blocked):
             await self.devices.issue(cmd, self.devices.check)
         self.devices.mirror = None
@@ -268,16 +287,17 @@ class DeviceTests(IsolatedAsyncioTestCase):
 
     async def test_shutdown_interlocks(self):
         self.roof.get_status.return_value = r.ROOF_OPENED
-        for action in (C.DISCONNECT, C.TELE_POWER_OFF, C.CCD_POWER_OFF):
+        for cmd in (telescope(t.TELESCOPE_DISCONNECT), button(b.TELE_SWITCH, b.TURN_OFF),
+                    button(b.CCD_SWITCH, b.TURN_OFF)):
             with self.assertRaises(Blocked):
-                await self.devices.issue(C(action=action), self.devices.check)
+                await self.devices.issue(cmd, self.devices.check)
         self.services["button"].SetAction.assert_not_called()
 
     async def test_flat_allows_closure_when_stationary_and_curtains_disabled(self):
         self.mount.status = t.FLATTER
         self.roof.get_status.return_value = r.ROOF_OPENED
         self.curtain.get_status.return_value = c.CURTAIN_CLOSED
-        close = C(action=C.ROOF_CLOSE)
+        close = roof(r.CLOSE)
         with self.assertRaises(Blocked):
             await self.devices.issue(close, self.devices.check)
         self.curtain.get_status.return_value = c.CURTAIN_DISABLED
@@ -288,7 +308,7 @@ class DeviceTests(IsolatedAsyncioTestCase):
         self.assertTrue(await self.devices.confirmed(close))
 
     async def test_already_parked_or_parking_waits_without_reissuing(self):
-        cmd = C(action=C.PARK)
+        cmd = telescope(t.PARK_POSITION)
         self.mount.speed = t.SPEED_SLEWING
         await self.devices.issue(cmd, self.devices.check)
         self.assertFalse(await self.devices.confirmed(cmd))
@@ -302,13 +322,13 @@ class DeviceTests(IsolatedAsyncioTestCase):
         self.roof.get_status.return_value = r.ROOF_OPENED
         self.mount.status = t.EAST
         self.mount.speed = t.SPEED_TRACKING
-        cmd = C(action=C.PARK)
+        cmd = telescope(t.PARK_POSITION)
         await self.devices.issue(cmd, self.devices.check)
         self.services["mount"].SetAction.assert_awaited_once()
         self.assertFalse(await self.devices.confirmed(cmd))
 
     async def test_closed_or_closing_mirror_never_receives_another_close(self):
-        cmd = C(action=C.MIRROR_CLOSE)
+        cmd = mirror(m.CLOSE_COVER_MIRROR)
         for state in (m.COVER_MIRROR_CLOSING, m.COVER_MIRROR_CLOSED):
             self.mirror.get_status.return_value = state
             await self.devices.issue(cmd, self.devices.check)
@@ -318,7 +338,7 @@ class DeviceTests(IsolatedAsyncioTestCase):
     async def test_weather_prevents_open(self):
         self.devices.blocked = lambda: True
         with self.assertRaises(Blocked):
-            await self.devices.issue(C(action=C.ROOF_OPEN), self.devices.check)
+            await self.devices.issue(roof(r.OPEN), self.devices.check)
         self.services["roof"].SetAction.assert_not_called()
 
 

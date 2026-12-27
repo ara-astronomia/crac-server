@@ -6,26 +6,31 @@ from time import monotonic
 from crac_protobuf import scheduler_pb2 as pb
 from crac_protobuf import button_pb2 as b, cover_mirror_pb2 as m
 from crac_protobuf import curtains_pb2 as c, roof_pb2 as r, telescope_pb2 as t
-from crac_protobuf.scheduler_pb2 import Command as C, Wait as W
+from crac_protobuf.scheduler_pb2 import Wait as W
 
 from crac_server.scheduler.engine import Blocked
 
 
-SWITCHES = {
-    C.TELE_POWER_ON: ("TELE_SWITCH", b.ON),
-    C.TELE_POWER_OFF: ("TELE_SWITCH", b.OFF),
-    C.CCD_POWER_ON: ("CCD_SWITCH", b.ON),
-    C.CCD_POWER_OFF: ("CCD_SWITCH", b.OFF),
-    C.PANEL_ON: ("FLAT_LIGHT", b.ON),
-    C.PANEL_OFF: ("FLAT_LIGHT", b.OFF),
-}
-TARGETS = {
-    C.CONNECT: W.CONNECTED, C.PARK: W.PARKED, C.FLAT: W.FLAT_POSITION,
-    C.ROOF_OPEN: W.ROOF_OPENED, C.ROOF_CLOSE: W.ROOF_CLOSED,
-    C.MIRROR_OPEN: W.MIRROR_OPENED, C.MIRROR_CLOSE: W.MIRROR_CLOSED,
-}
-OPENING = (C.ROOF_OPEN, C.CURTAINS_ENABLE, C.MIRROR_OPEN)
-SHUTDOWN = (C.TELE_POWER_OFF, C.CCD_POWER_OFF, C.DISCONNECT)
+def _is_opening(command):
+    target = command.WhichOneof("target")
+    if target == "roof":
+        return command.roof.action == r.OPEN
+    if target == "curtains":
+        return command.curtains.action == c.ENABLE
+    if target == "cover_mirror":
+        return command.cover_mirror.action == m.OPEN_COVER_MIRROR
+    return False
+
+
+def _is_shutdown(command):
+    target = command.WhichOneof("target")
+    if target == "telescope":
+        return command.telescope.action == t.TELESCOPE_DISCONNECT
+    if target == "button":
+        request = command.button
+        return (request.type in (b.TELE_SWITCH, b.CCD_SWITCH)
+                and request.action == b.TURN_OFF)
+    return False
 
 
 def require(ok, message):
@@ -172,120 +177,153 @@ class Observatory:
 
     async def issue(self, command, check):
         self.check()
-        action = command.action
         roof = self._roof()
-        if action in OPENING:
+        if _is_opening(command):
             require(not self.blocked(), "Weather or UPS do not allow opening")
-        if action in SHUTDOWN:
+        if _is_shutdown(command):
             require(roof == r.ROOF_CLOSED, "Close the roof first")
             require(not self._on("FLAT_LIGHT"), "Flat panel still on")
             require(all(s == c.CURTAIN_DISABLED for s in self._curtains()),
                     "Curtains not disabled")
-        if action in (C.TELE_POWER_OFF, C.CCD_POWER_OFF) and self.mount.polling:
+        target = command.WhichOneof("target")
+        if target == "button":
+            await self._issue_button(command.button, check)
+        elif target == "telescope":
+            await self._issue_telescope(command.telescope)
+        elif target == "roof":
+            await self._issue_roof(command.roof)
+        elif target == "cover_mirror":
+            await self._issue_cover_mirror(command.cover_mirror, check)
+        elif target == "curtains":
+            await self._issue_curtains(command.curtains, roof)
+        else:
+            raise Blocked("Unsupported command")
+
+    async def _issue_button(self, request, check):
+        power_off = request.action == b.TURN_OFF
+        if power_off and request.type in (b.TELE_SWITCH, b.CCD_SWITCH) and self.mount.polling:
             require(self._safe(), "Disconnect CRaC or check the mount")
-        if action == C.TELE_POWER_OFF and self._on("TELE_SWITCH"):
+        if power_off and request.type == b.TELE_SWITCH and self._on("TELE_SWITCH"):
             if self.mirror is not None:
                 require(await self.condition(W.MIRROR_CLOSED), "Mirror not confirmed closed")
             check()
             require(self._roof() == r.ROOF_CLOSED, "Roof not closed")
-        if action in SWITCHES:
-            name, goal = SWITCHES[action]
-            if action == C.PANEL_ON:
-                require(await self.condition(W.FLAT_POSITION), "Telescope out of Flat position")
-            if action == C.TELE_POWER_OFF and self.mount.polling:
-                raise Blocked("Disconnect CRaC before removing power")
-            request = b.ButtonRequest(type=b.ButtonType.Value(name),
-                                      action=b.TURN_ON if goal == b.ON else b.TURN_OFF)
-            await self.services["button"].SetAction(request, None)
-        elif action == C.DISCONNECT:
+        if request.type == b.FLAT_LIGHT and request.action == b.TURN_ON:
+            require(await self.condition(W.FLAT_POSITION), "Telescope out of Flat position")
+        if power_off and request.type == b.TELE_SWITCH and self.mount.polling:
+            raise Blocked("Disconnect CRaC before removing power")
+        await self.services["button"].SetAction(request, None)
+
+    async def _issue_telescope(self, request):
+        if request.action == t.TELESCOPE_DISCONNECT:
             await asyncio.to_thread(self.mount.polling_end)
-        elif action == C.CONNECT:
+        elif request.action == t.TELESCOPE_CONNECT:
             require(self._on("TELE_SWITCH"), "Telescope power supply off")
             self.mount.polling_start()
-        elif action in (C.FLAT, C.PARK):
-            if action == C.PARK and self.mount.status == t.PARKED:
+        elif request.action in (t.PARK_POSITION, t.FLAT_POSITION):
+            if request.action == t.PARK_POSITION and self.mount.status == t.PARKED:
                 require(self._readable(), "PARK telemetry not available")
                 self.sent_at = 0
                 return
             require(self._readable() and self.mount.speed in (
                 t.SPEED_TRACKING, t.SPEED_NOT_TRACKING), "Mount not available")
-            require(roof == r.ROOF_OPENED or (
-                action == C.PARK and roof == r.ROOF_CLOSED and
+            require(self._roof() == r.ROOF_OPENED or (
+                request.action == t.PARK_POSITION and self._roof() == r.ROOF_CLOSED and
                 self.mount.status in (t.FLATTER, t.PARKED) and
                 self.mount.aa_coords.alt <= self.max_alt),
                 "Roof position incompatible")
-            request = t.TelescopeRequest(action=t.PARK_POSITION if action == C.PARK
-                                         else t.FLAT_POSITION)
-            await self.services["mount"].SetAction(request, None)
+            await self.services["mount"].SetAction(
+                t.TelescopeRequest(action=request.action), None)
             self.sent_at = monotonic()
-        elif action in (C.ROOF_OPEN, C.ROOF_CLOSE):
-            opening = action == C.ROOF_OPEN
-            require(self._safe(), "Position or speed not safe for the roof")
-            require(all(s == c.CURTAIN_DISABLED for s in self._curtains()),
-                    "Curtains not disabled")
-            if roof == (r.ROOF_OPENED if opening else r.ROOF_CLOSED):
-                return
-            require(roof == (r.ROOF_CLOSED if opening else r.ROOF_OPENED),
-                    "Invalid roof state")
-            response = await self.services["roof"].SetAction(
-                r.RoofRequest(action=r.OPEN if opening else r.CLOSE), None)
-            require(response.status == (r.ROOF_OPENING if opening else r.ROOF_CLOSING),
-                    "Roof movement refused")
-        elif action in (C.MIRROR_OPEN, C.MIRROR_CLOSE):
-            require(self.mirror is not None, "Mirror excluded from the test. Recreate the macro.")
-            require(self._on("TELE_SWITCH"), "Telescope power supply off")
-            opening = action == C.MIRROR_OPEN
-            status = await asyncio.to_thread(self.mirror.get_status)
-            check()
-            if not opening and status == m.COVER_MIRROR_CLOSING:
-                return
-            if status == (m.COVER_MIRROR_OPENED if opening else m.COVER_MIRROR_CLOSED):
-                return
-            require(status == (m.COVER_MIRROR_CLOSED if opening else m.COVER_MIRROR_OPENED),
-                    "Mirror moving or state unavailable")
-            if opening:
-                require(not self.blocked(), "Opening not allowed")
-            operation = self.mirror.open if opening else self.mirror.close
-            require(await operation(), "Mirror command not sent")
-        elif action in (C.CURTAINS_ENABLE, C.CURTAINS_DISABLE):
-            if action == C.CURTAINS_ENABLE:
-                require(roof == r.ROOF_OPENED and self._readable(),
-                        "Curtain activation not allowed")
-            request = c.CurtainsRequest(action=c.ENABLE if action == C.CURTAINS_ENABLE
-                                        else c.DISABLE)
-            await self.services["curtains"].SetAction(request, None)
         else:
             raise Blocked("Unsupported command")
 
+    async def _issue_roof(self, request):
+        roof = self._roof()
+        opening = request.action == r.OPEN
+        require(self._safe(), "Position or speed not safe for the roof")
+        require(all(s == c.CURTAIN_DISABLED for s in self._curtains()),
+                "Curtains not disabled")
+        if roof == (r.ROOF_OPENED if opening else r.ROOF_CLOSED):
+            return
+        require(roof == (r.ROOF_CLOSED if opening else r.ROOF_OPENED),
+                "Invalid roof state")
+        response = await self.services["roof"].SetAction(request, None)
+        require(response.status == (r.ROOF_OPENING if opening else r.ROOF_CLOSING),
+                "Roof movement refused")
+
+    async def _issue_cover_mirror(self, request, check):
+        require(self.mirror is not None, "Mirror excluded from the test. Recreate the macro.")
+        require(self._on("TELE_SWITCH"), "Telescope power supply off")
+        opening = request.action == m.OPEN_COVER_MIRROR
+        status = await asyncio.to_thread(self.mirror.get_status)
+        check()
+        if not opening and status == m.COVER_MIRROR_CLOSING:
+            return
+        if status == (m.COVER_MIRROR_OPENED if opening else m.COVER_MIRROR_CLOSED):
+            return
+        require(status == (m.COVER_MIRROR_CLOSED if opening else m.COVER_MIRROR_OPENED),
+                "Mirror moving or state unavailable")
+        if opening:
+            require(not self.blocked(), "Opening not allowed")
+        operation = self.mirror.open if opening else self.mirror.close
+        require(await operation(), "Mirror command not sent")
+
+    async def _issue_curtains(self, request, roof):
+        if request.action == c.ENABLE:
+            require(roof == r.ROOF_OPENED and self._readable(),
+                    "Curtain activation not allowed")
+        await self.services["curtains"].SetAction(request, None)
+
     async def confirmed(self, command):
-        action = command.action
-        if action in SWITCHES:
-            name, goal = SWITCHES[action]
-            matched = self.switches[name].get_status() == goal
-            if matched and action == C.PANEL_ON:
-                return await self.condition(W.TRACKING)
-            return matched
-        if action == C.DISCONNECT:
-            return not self.mount.polling
-        if action in (C.CURTAINS_DISABLE, C.CURTAINS_ENABLE):
-            sides = self._curtains()
-            require(not any(s in (0, c.CURTAIN_DANGER, c.CURTAIN_ERROR) for s in sides),
-                    "Curtain error")
-            if action == C.CURTAINS_DISABLE:
-                return all(s == c.CURTAIN_DISABLED for s in sides)
-            return all(s not in (c.CURTAIN_DISABLED, c.CURTAIN_DISABLING) for s in sides)
-        if action in (C.FLAT, C.PARK):
-            if command.autolight:
-                self._light(self.mount.speed == t.SPEED_SLEWING)
-            if self.mount.seconds_since_last_reading() > monotonic() - self.sent_at:
-                return False
-            require(not self.mount.movement_failed, "Mount movement failed")
-        if action in (C.ROOF_CLOSE, C.ROOF_OPEN):
+        target = command.WhichOneof("target")
+        if target == "button":
+            return await self._confirmed_button(command.button)
+        if target == "telescope":
+            return await self._confirmed_telescope(command.telescope)
+        if target == "curtains":
+            return self._confirmed_curtains(command.curtains)
+        if target == "roof":
             require(self._roof() not in (r.ROOF_ERROR, r.ROOF_DANGER), "Roof error")
-        done = await self.condition(TARGETS[action])
-        if done and command.autolight:
+            return await self.condition(
+                W.ROOF_OPENED if command.roof.action == r.OPEN else W.ROOF_CLOSED)
+        if target == "cover_mirror":
+            return await self.condition(
+                W.MIRROR_OPENED if command.cover_mirror.action == m.OPEN_COVER_MIRROR
+                else W.MIRROR_CLOSED)
+        raise Blocked("Unsupported command")
+
+    async def _confirmed_button(self, request):
+        name = b.ButtonType.Name(request.type)
+        goal = b.ON if request.action == b.TURN_ON else b.OFF
+        matched = self.switches[name].get_status() == goal
+        if matched and request.type == b.FLAT_LIGHT and request.action == b.TURN_ON:
+            return await self.condition(W.TRACKING)
+        return matched
+
+    async def _confirmed_telescope(self, request):
+        if request.action == t.TELESCOPE_DISCONNECT:
+            return not self.mount.polling
+        if request.action == t.TELESCOPE_CONNECT:
+            return await self.condition(W.CONNECTED)
+        if request.autolight:
+            self._light(self.mount.speed == t.SPEED_SLEWING)
+        if self.mount.seconds_since_last_reading() > monotonic() - self.sent_at:
+            return False
+        require(not self.mount.movement_failed, "Mount movement failed")
+        done = await self.condition(
+            W.PARKED if request.action == t.PARK_POSITION else W.FLAT_POSITION)
+        if done and request.autolight:
             self.finish()
         return done
+
+    def _confirmed_curtains(self, request):
+        sides = self._curtains()
+        require(not any(s in (0, c.CURTAIN_DANGER, c.CURTAIN_ERROR) for s in sides),
+                "Curtain error")
+        if request.action == c.DISABLE:
+            return all(s == c.CURTAIN_DISABLED for s in sides)
+        return all(s not in (c.CURTAIN_DISABLED, c.CURTAIN_DISABLING) for s in sides)
 
     def _light(self, on):
         if on != self.light:

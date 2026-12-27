@@ -2,7 +2,9 @@ import asyncio
 from unittest import TestCase, IsolatedAsyncioTestCase
 from unittest.mock import Mock, AsyncMock, patch
 
-from crac_protobuf.scheduler_pb2 import AinSequence, Plan, Step, Wait, Command, StartRequest, Run, ControlRequest
+from crac_protobuf import button_pb2 as b
+from crac_protobuf.scheduler_pb2 import (
+    AinSequence, DeviceCommand, Plan, Step, Wait, StartRequest, Run, ControlRequest)
 
 from crac_server.scheduler.ain import Session, AinError, compile_ain
 from crac_server.scheduler.engine import Engine, validate
@@ -45,7 +47,8 @@ class AinTests(TestCase):
         action = Step(ain=sequence(background=True))
         finish = Step(wait=Wait(condition=Wait.AIN_FINISHED,timeout_seconds=30))
         delay = Step(wait=Wait(delay_seconds=1))
-        power = Step(command=Command(action=Command.CCD_POWER_OFF))
+        power = Step(command=DeviceCommand(
+            button=b.ButtonRequest(type=b.CCD_SWITCH, action=b.TURN_OFF)))
         for steps in ([action], [finish], [action, power, finish], [action, action, finish]):
             self.assertFalse(validate(Plan(name='test',steps=steps)).valid)
         self.assertTrue(validate(Plan(name='test',steps=[action,delay,finish,power])).valid)

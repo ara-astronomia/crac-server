@@ -13,7 +13,10 @@ from pathlib import Path
 
 from google.protobuf.json_format import MessageToDict, ParseDict, ParseError
 
-from crac_protobuf.scheduler_pb2 import Command, ControlRequest, Run, Validation, Wait
+from crac_protobuf import button_pb2 as b, cover_mirror_pb2 as m
+from crac_protobuf import curtains_pb2 as c, roof_pb2 as r, telescope_pb2 as t
+from crac_protobuf.scheduler_pb2 import (
+    ControlRequest, IndigoAgentCommand, Run, Validation, Wait)
 
 from crac_server.scheduler.ain import Session, AinError, compile_ain
 from crac_server.scheduler.native import NativeSession, tasks_for
@@ -28,6 +31,62 @@ class Blocked(Exception):
 
 class InvalidPlan(ValueError):
     """Invalid or inconsistent request."""
+
+
+def _validate_command(cmd, result, index):
+    """Return the error message for a DeviceCommand, or None if acceptable."""
+    target = cmd.WhichOneof("target")
+    if target == "telescope":
+        request = cmd.telescope
+        if request.action not in (t.TELESCOPE_CONNECT, t.TELESCOPE_DISCONNECT,
+                                  t.PARK_POSITION, t.FLAT_POSITION):
+            return "Unknown command"
+        if request.autolight and request.action not in (t.PARK_POSITION, t.FLAT_POSITION):
+            return "AutoLight requires Park or Flat"
+    elif target == "roof":
+        if cmd.roof.action not in (r.OPEN, r.CLOSE):
+            return "Unknown command"
+        result.warnings.append(f"{index}. Check INDIGO position and schedules")
+    elif target == "button":
+        request = cmd.button
+        if (request.type not in (b.TELE_SWITCH, b.CCD_SWITCH, b.FLAT_LIGHT)
+                or request.action not in (b.TURN_ON, b.TURN_OFF)):
+            return "Unknown command"
+    elif target == "curtains":
+        if cmd.curtains.action not in (c.ENABLE, c.DISABLE):
+            return "Unknown command"
+    elif target == "cover_mirror":
+        if cmd.cover_mirror.action not in (m.OPEN_COVER_MIRROR, m.CLOSE_COVER_MIRROR):
+            return "Unknown command"
+    elif target == "indigo_agent":
+        device = cmd.indigo_agent.device
+        if not device or device not in IndigoAgentCommand.Device.values():
+            return "Unknown command"
+    else:
+        return "Unknown command"
+    return None
+
+
+def describe(command):
+    """Human-readable label of a DeviceCommand for the run detail."""
+    target = command.WhichOneof("target")
+    if target == "telescope":
+        return f"Telescope · {t.TelescopeAction.Name(command.telescope.action)}"
+    if target == "roof":
+        return f"Roof · {r.RoofAction.Name(command.roof.action)}"
+    if target == "button":
+        request = command.button
+        return (f"Button · {b.ButtonType.Name(request.type)} "
+                f"{b.ButtonAction.Name(request.action)}")
+    if target == "curtains":
+        return f"Curtains · {c.CurtainsAction.Name(command.curtains.action)}"
+    if target == "cover_mirror":
+        return f"Cover mirror · {m.CoverMirrorAction.Name(command.cover_mirror.action)}"
+    if target == "indigo_agent":
+        request = command.indigo_agent
+        verb = "connect" if request.connect else "disconnect"
+        return f"INDIGO agent · {IndigoAgentCommand.Device.Name(request.device)} {verb}"
+    return "Unknown command"
 
 
 def validate(plan):
@@ -57,13 +116,7 @@ def validate(plan):
             except ValueError as exc:
                 error = str(exc)
         elif step.HasField("command"):
-            cmd = step.command
-            if not cmd.action or cmd.action not in Command.Action.values():
-                error = "Unknown command"
-            elif cmd.autolight and cmd.action not in (Command.PARK, Command.FLAT):
-                error = "AutoLight requires Park or Flat"
-            elif cmd.action in (Command.ROOF_CLOSE, Command.ROOF_OPEN):
-                result.warnings.append(f"{index}. Check INDIGO position and schedules")
+            error = _validate_command(step.command, result, index)
         else:
             wait = step.wait
             trigger = wait.WhichOneof("trigger")
@@ -406,16 +459,14 @@ class Engine:
 
     async def _command(self, command):
         async with asyncio.timeout(self.command_timeout):
-            from crac_server.scheduler.agents import ACTIONS
-
-            if command.action in ACTIONS:
+            if command.WhichOneof("target") == "indigo_agent":
                 if not self.agents:
                     raise Blocked("INDIGO Agents not configured")
-                await self.agents.issue(command.action, self._ready,
+                await self.agents.issue(command.indigo_agent, self._ready,
                                         self.devices.check_agent_action)
                 while True:
                     self._check()
-                    if await self.agents.confirmed(command.action):
+                    if await self.agents.confirmed(command.indigo_agent):
                         return
                     await self._tick(self.interval)
             await self.devices.issue(command, self._check)
@@ -434,7 +485,7 @@ class Engine:
                 if step.HasField("ain") or step.wait.condition == Wait.AIN_FINISHED:
                     await self._ain_step(step)
                 elif step.HasField("command"):
-                    self.run.detail = Command.Action.Name(step.command.action)
+                    self.run.detail = describe(step.command)
                     await self._command(step.command)
                 else:
                     self.run.detail = (Wait.Condition.Name(step.wait.condition)

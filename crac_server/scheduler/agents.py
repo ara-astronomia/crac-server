@@ -8,7 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from crac_protobuf.scheduler_pb2 import Command, DeviceCatalog
+from crac_protobuf.scheduler_pb2 import DeviceCatalog, IndigoAgentCommand
 
 from crac_server.scheduler.engine import Blocked, InvalidPlan
 
@@ -28,8 +28,14 @@ FIELDS = {
     "guide_camera": ("autoguida", "camera"),
     "guider": ("autoguida", "guider"),
 }
-ACTIONS = {Command.Action.Value(f"INDIGO_{key.upper()}_{verb}"): (key, verb == "CONNECT")
-           for key in SLOTS for verb in ("CONNECT", "DISCONNECT")}
+DEVICES = {
+    IndigoAgentCommand.MOUNT: "mount",
+    IndigoAgentCommand.CAMERA: "camera",
+    IndigoAgentCommand.FILTERWHEEL: "filterwheel",
+    IndigoAgentCommand.FOCUSER: "focuser",
+    IndigoAgentCommand.GUIDE_CAMERA: "guide_camera",
+    IndigoAgentCommand.GUIDER: "guider",
+}
 
 
 def active(vector):
@@ -148,16 +154,23 @@ class AgentDevices:
         if plan.device_revision and plan.device_revision != self.revision():
             result.errors.append("Settings changed. Update the devices before starting.")
         for index, step in enumerate(plan.steps, 1):
-            if step.command.action in ACTIONS:
-                key, _ = ACTIONS[step.command.action]
-                if not self.names[key]:
-                    result.errors.append(f"Step {index} · Configure {key} in Settings")
-                else:
-                    result.warnings.append(f"Step {index} · {SLOTS[key][0]} · {self.names[key]}")
+            if not step.HasField("command"):
+                continue
+            command = step.command
+            if command.WhichOneof("target") != "indigo_agent":
+                continue
+            key = DEVICES.get(command.indigo_agent.device)
+            if key is None:
+                continue
+            if not self.names[key]:
+                result.errors.append(f"Step {index} · Configure {key} in Settings")
+            else:
+                result.warnings.append(f"Step {index} · {SLOTS[key][0]} · {self.names[key]}")
         result.valid = not result.errors
 
-    async def issue(self, action, ready, guard):
-        key, connect = ACTIONS[action]
+    async def issue(self, command, ready, guard):
+        key = DEVICES[command.device]
+        connect = command.connect
         agent, name, prop = SLOTS[key]
         device = self.names[key]
         if not device:
@@ -198,7 +211,7 @@ class AgentDevices:
         if selected not in (["NONE"], [device]):
             raise Blocked(f"{agent}: different assignment, no substitution")
         target = device if connect else "NONE"
-        self.pending = (action, device, target, time.monotonic())
+        self.pending = ((command.device, command.connect), device, target, time.monotonic())
         if selected == [target]:
             if active(raw) != (["CONNECTED"] if connect else ["DISCONNECTED"]):
                 raise Blocked(f"{device}: physical state incompatible with the list")
@@ -215,11 +228,12 @@ class AgentDevices:
                 "device": agent, "name": name, "items": [{"name": target, "value": True}]}}):
             raise Blocked(f"Send failed: {name}")
 
-    async def confirmed(self, action):
-        key, connect = ACTIONS[action]
+    async def confirmed(self, command):
+        key = DEVICES[command.device]
+        connect = command.connect
         agent, name, prop = SLOTS[key]
         sent, device, target, started = self.pending
-        if action != sent or time.monotonic() - started > 140:
+        if (command.device, command.connect) != sent or time.monotonic() - started > 140:
             raise Blocked(f"No confirmation from {agent} for {device}")
         v = self.get(agent, name)
         raw = self.get(device, "CONNECTION")
