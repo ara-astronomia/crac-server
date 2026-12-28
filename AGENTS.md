@@ -12,7 +12,6 @@ uv sync                          # installa dipendenze
 python -m crac_server.app        # avvia il server gRPC (porta 50051)
 python -m unittest discover      # suite di test (unittest, NON pytest)
 autopep8 --in-place --recursive crac_server/   # format
-python -m grpc_tools.protoc -I proto --python_out=. --grpc_python_out=. proto/*.proto  # rigenera stub protobuf, quando cambia crac-protobuf
 ```
 
 Richiede Python 3.12 (vincolo esplicito in `pyproject.toml`,
@@ -21,9 +20,11 @@ Richiede Python 3.12 (vincolo esplicito in `pyproject.toml`,
 ## Stack
 
 - Python 3.12, gRPC (asyncio), gpiozero + lgpio per il GPIO
-- `crac-protobuf` come dipendenza git diretta (vedi ref esatto in
-  `pyproject.toml` - cambia spesso durante lo sviluppo di feature nuove,
-  controllare che combaci col branch di crac-protobuf che si vuole testare)
+- `crac-protobuf` come dipendenza git **pinnata a un tag** in `pyproject.toml`
+  (ora `@0.2.0`): gli stub `*_pb2.py` viaggiano dentro quel pacchetto, qui non
+  si genera nulla. A ogni release di crac-protobuf aggiornare pin e `uv.lock`;
+  per provare un lavoro in corso puntare temporaneamente a un branch e
+  ripristinare il tag prima del merge (mai `@main` in una PR).
 - astropy/numpy per i calcoli di posizione (alt/az ↔ RA/Dec)
 - Test: `unittest` della stdlib, non pytest - nessun `conftest.py`/fixture
 
@@ -47,6 +48,14 @@ tests/                      # rispecchia la struttura di crac_server/
 ```
 
 ## Vincoli e gotcha non ovvi
+
+- **Lo scheduler è disattivato di default**: il servizio gRPC `Scheduler`
+  viene registrato solo se `CRAC_SCHEDULER_ENABLED` vale `1`/`on`/`true`
+  (vedi `app.py`). Senza il flag ogni `/scheduler/*` di crac-cloud risponde
+  503 "Scheduler non raggiungibile": è la prima cosa da controllare se la
+  GUI segnala lo scheduler irraggiungibile. In produzione il flag va in
+  `.env` sul Pi (vedi `.env.example`); nello stack di test è nel
+  `docker-compose.yml`. Dettagli in `docs/scheduler.md`.
 
 - **Il tetto sta aperto solo finché il relè è eccitato**: `RoofControl.open()`
   accende il motore e `close()` lo spegne, quindi un processo che muore lascia

@@ -35,19 +35,14 @@ uv venv #crea l'ambiente virtuale
 uv pip sync -E dev #installa le dipendenze e le dev-dependencies
 uv pip add new-package #aggiunge nuove dipendenze 
 
-Before using this project, you should clone the crac-protobuf project 
-alongside this one so that the dependency expressed on pyprject.toml 
-can find the package to install.
-
-
-
 # Execute the service
 
-You can start the server with the following commands
+You can start the server with the following command (from the repo root,
+after `uv sync`):
 ```
-cd crac_server
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+python -m crac_server.app
 ```
+It starts the gRPC server on port 50051 (see AGENTS.md).
 
 Then you can test the connectivity by executing a python repl:
 
@@ -67,7 +62,7 @@ request = RoofRequest(action=RoofAction.OPEN)
 client.SetAction(request)
 ```
 
-or you can clone the crac-client repository (https://github.com/ara-astronomia/crac-client) and start it
+or use the web UI of crac-cloud (https://github.com/ara-astronomia/crac-cloud)
 
 # Deploy in produzione (Pi5)
 
@@ -105,6 +100,12 @@ scegliendo branch/tag/commit da mettere in produzione. Aggiorna il repo gia'
 clonato sul Pi, gira `uv sync`, ricopia `deploy/crac-server.service` in
 `/etc/systemd/system/` solo se e' cambiato (con `daemon-reload`), e riavvia
 il servizio - nessun accesso manuale.
+
+**Scheduler**: il servizio è disattivato di default. In produzione va
+abilitato con `CRAC_SCHEDULER_ENABLED=on` in `.env` sul Pi (load_dotenv lo
+legge all'avvio): senza il flag crac-cloud risponde 503 "Scheduler non
+raggiungibile" su ogni `/scheduler/*`. Vedi `docs/scheduler.md` e
+`.env.example`.
 
 `config.ini` e' tracciato, quindi il deploy lo riporta al contenuto del repo:
 i valori che sul Pi devono differire dal default committato vanno messi in

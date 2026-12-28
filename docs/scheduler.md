@@ -1,10 +1,16 @@
 # Scheduler CRaC
 
-Il servizio è disattivato per impostazione predefinita. Il profilo locale
-`../mock.env` abilita `CRAC_SCHEDULER_ENABLED=on`. Non usare il profilo mock
-in osservatorio. La versione pubblicata di crac-protobuf 0.1.23 non contiene
-Scheduler. Per i test locali inserire il repository fratello crac-protobuf
-in PYTHONPATH sia sul server sia sul cloud, con i moduli rigenerati.
+Il servizio è disattivato per impostazione predefinita: il servizio gRPC
+`Scheduler` viene registrato solo se `CRAC_SCHEDULER_ENABLED` vale
+`1`/`on`/`true` (vedi `app.py`). In produzione il flag va in `.env` sul Pi
+(vedi `.env.example`); nello stack di test (`../crac-test-stack`) è nel
+`docker-compose.yml`. Senza il flag crac-cloud risponde 503
+"Scheduler non raggiungibile" su ogni `/scheduler/*`. Non usare il profilo
+mock in osservatorio.
+
+Il contratto Scheduler è pubblicato in crac-protobuf **0.2.0**: server e
+cloud pinnano il tag in `pyproject.toml` (pin e lockfile committati), quindi
+non serve alcun workaround PYTHONPATH né moduli rigenerati a mano.
 
 ## Funzionamento
 
@@ -45,10 +51,11 @@ Il GPIO mock non simula da solo meteo, copertura e bus INDIGO.
 
 ## Test mirati
 
-Dal repository crac-server, con Python 3.12 e grpcio installati:
+Dal repository crac-server, dopo `uv sync` (il pin crac-protobuf è già in
+`pyproject.toml`, nessun PYTHONPATH serve):
 
 ```bash
-PYTHONPATH="../crac-protobuf:$PWD" python -m unittest discover -s tests -p 'test_scheduler*.py'
+uv run --frozen python -m unittest discover -s tests -p 'test_scheduler*.py'
 ```
 
 Per il collaudo completo occorrono le dipendenze del progetto, i driver
