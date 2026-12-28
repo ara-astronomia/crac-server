@@ -37,8 +37,7 @@ DEVICES = {
     IndigoAgentCommand.GUIDER: "guider",
 }
 
-# Secondi minimi fra un re-invio della selezione e il successivo mentre l'agent e' in Alert
-RETRY_INTERVAL = 5.0
+ALERT_RESEND_MIN_INTERVAL = 5.0
 
 
 def active(vector):
@@ -56,7 +55,7 @@ class AgentDevices:
         self.path = Path(path)
         self.mount_name = mount_name
         self.pending = None
-        self.last_retry = 0.0
+        self.last_resend = 0.0
         self.saving = False
         self.names = self._read()
 
@@ -216,7 +215,7 @@ class AgentDevices:
             raise Blocked(f"{agent}: assegnazione diversa, nessuna sostituzione")
         target = device if connect else "NONE"
         self.pending = ((command.device, command.connect), device, target, time.monotonic())
-        self.last_retry = 0.0
+        self.last_resend = 0.0
         if selected == [target]:
             if active(raw) != (["CONNECTED"] if connect else ["DISCONNECTED"]):
                 raise Blocked(f"{device}: stato fisico incompatibile con l'elenco")
@@ -229,13 +228,14 @@ class AgentDevices:
         if not connect and self.get(agent, prop).get("state") not in ("Ok", "Idle"):
             raise Blocked(f"{device}: operazione in corso")
         guard(key, connect)
-        if not await asyncio.to_thread(self.client.send, {"newSwitchVector": {
-                "device": agent, "name": name, "items": [{"name": target, "value": True}]}}):
-            raise Blocked(f"Invio fallito: {name}")
+        await self._resend_selection(agent, name, target)
 
     async def _resend_selection(self, agent, name, target):
+        """Resend the selection to the agent, which does not retry a failed
+        connection on its own."""
         sent = await asyncio.to_thread(self.client.send, {"newSwitchVector": {
-            "device": agent, "name": name, "items": [{"name": target, "value": True}]}})
+            "device": agent, "name": name,
+            "items": [{"name": target, "value": True}]}})
         if not sent:
             raise Blocked(f"Invio fallito: {name}")
 
@@ -256,9 +256,8 @@ class AgentDevices:
         if alert:
             if not connect:
                 raise Blocked(f"{agent}: errore su {device}")
-            # L'agent non ritenta la connessione: su Alert re-inviamo la selezione
-            if elapsed - self.last_retry >= RETRY_INTERVAL:
-                self.last_retry = elapsed
+            if elapsed - self.last_resend >= ALERT_RESEND_MIN_INTERVAL:
+                self.last_resend = elapsed
                 await self._resend_selection(agent, name, target)
             return False
         if v.get("state") != "Ok" or active(v) != [target]:
