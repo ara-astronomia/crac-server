@@ -19,3 +19,32 @@ jobs:
       # A hung suite is aborted after 5 minutes and faulthandler prints the
       # stack of every thread, so the log shows where it got stuck.
       - run: uv run timeout -s ABRT 300 python -X faulthandler -m unittest discover
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v10.1.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --frozen --extra dev
+      # Only the Python files changed by the push/PR are linted, so
+      # pre-existing style debt in untouched files never blocks a merge.
+      - name: Ruff on modified Python files
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            range="origin/${{ github.base_ref }}...HEAD"
+          else
+            range="${{ github.event.before }}..HEAD"
+          fi
+          files=$(git diff --name-only --diff-filter=ACM "$range" -- '*.py')
+          if [ -z "$files" ]; then
+            echo "No modified Python files: lint skipped"
+            exit 0
+          fi
+          echo "Modified files:"; echo "$files"
+          uv run --no-sync ruff check $files
