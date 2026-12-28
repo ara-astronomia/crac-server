@@ -105,3 +105,106 @@ class AgentTests(IsolatedAsyncioTestCase):
         with self.assertRaises(Blocked):
             await self.agents.issue(camera_connect(), AsyncMock(), Mock())
         self.assertFalse(self.writes)
+
+    async def test_connect_retries_on_alert_then_succeeds(self):
+        await self.agents.save(self.request, self.engine)
+        command = camera_connect()
+        await self.agents.issue(command, AsyncMock(), Mock())
+        self.assertEqual(len(self.writes), 1)
+        listing = self.vectors["Imager Agent", "FILTER_CCD_LIST"]
+        listing["state"] = "Alert"
+        sent, device, target, started = self.agents.pending
+        self.agents.pending = (sent, device, target, started - 10)
+        self.assertFalse(await self.agents.confirmed(command))
+        self.assertEqual(len(self.writes), 2)
+        listing["state"] = "Ok"
+        items = listing["items"]
+        items[0]["value"], items[1]["value"] = False, True
+        self.vectors[self.camera, "CONNECTION"] = dict(
+            state="Ok", items=[dict(name="CONNECTED", value=True)]
+        )
+        self.vectors["Imager Agent", "CCD_EXPOSURE"] = dict(state="Ok")
+        self.assertTrue(await self.agents.confirmed(command))
+
+    async def test_connect_throttle_suppresses_resend_within_interval(self):
+        await self.agents.save(self.request, self.engine)
+        command = camera_connect()
+        await self.agents.issue(command, AsyncMock(), Mock())
+        listing = self.vectors["Imager Agent", "FILTER_CCD_LIST"]
+        listing["state"] = "Alert"
+        sent, device, target, started = self.agents.pending
+        self.agents.pending = (sent, device, target, started - 10)
+        self.assertFalse(await self.agents.confirmed(command))
+        self.assertEqual(len(self.writes), 2)
+        self.assertFalse(await self.agents.confirmed(command))
+        self.assertEqual(len(self.writes), 2)
+        self.agents.pending = (sent, device, target, started - 16)
+        self.assertFalse(await self.agents.confirmed(command))
+        self.assertEqual(len(self.writes), 3)
+
+    async def test_connect_resend_timestamp_resets_on_new_issue(self):
+        await self.agents.save(self.request, self.engine)
+        command = camera_connect()
+        await self.agents.issue(command, AsyncMock(), Mock())
+        self.agents.last_resend = 99.0
+        await self.agents.issue(command, AsyncMock(), Mock())
+        self.assertEqual(self.agents.last_resend, 0.0)
+        self.assertEqual(len(self.writes), 2)
+
+    async def test_connect_resend_send_failure_raises(self):
+        await self.agents.save(self.request, self.engine)
+        command = camera_connect()
+        await self.agents.issue(command, AsyncMock(), Mock())
+        listing = self.vectors["Imager Agent", "FILTER_CCD_LIST"]
+        listing["state"] = "Alert"
+        sent, device, target, started = self.agents.pending
+        self.agents.pending = (sent, device, target, started - 10)
+        self.client.send.side_effect = lambda message: False
+        with self.assertRaises(Blocked) as ctx:
+            await self.agents.confirmed(command)
+        self.assertIn("Invio fallito", str(ctx.exception))
+
+    async def test_connect_alert_raises_after_the_bound(self):
+        await self.agents.save(self.request, self.engine)
+        command = camera_connect()
+        await self.agents.issue(command, AsyncMock(), Mock())
+        listing = self.vectors["Imager Agent", "FILTER_CCD_LIST"]
+        listing["state"] = "Alert"
+        sent, device, target, started = self.agents.pending
+        self.agents.pending = (sent, device, target, started - 200)
+        with self.assertRaises(Blocked) as ctx:
+            await self.agents.confirmed(command)
+        self.assertIn("errore su", str(ctx.exception))
+
+    async def test_over_bound_without_alert_raises_no_confirmation(self):
+        await self.agents.save(self.request, self.engine)
+        command = camera_connect()
+        await self.agents.issue(command, AsyncMock(), Mock())
+        sent, device, target, started = self.agents.pending
+        self.agents.pending = (sent, device, target, started - 200)
+        with self.assertRaises(Blocked) as ctx:
+            await self.agents.confirmed(command)
+        self.assertIn("Nessuna conferma", str(ctx.exception))
+
+    async def test_confirm_with_mismatched_pending_raises(self):
+        await self.agents.save(self.request, self.engine)
+        await self.agents.issue(camera_connect(), AsyncMock(), Mock())
+        other = IndigoAgentCommand(
+            device=IndigoAgentCommand.MOUNT, connect=True
+        )
+        with self.assertRaises(Blocked) as ctx:
+            await self.agents.confirmed(other)
+        self.assertIn("Nessuna conferma", str(ctx.exception))
+
+    async def test_disconnect_alert_raises_without_retry(self):
+        await self.agents.save(self.request, self.engine)
+        command = IndigoAgentCommand(
+            device=IndigoAgentCommand.CAMERA, connect=False
+        )
+        await self.agents.issue(command, AsyncMock(), Mock())
+        writes = len(self.writes)
+        listing = self.vectors["Imager Agent", "FILTER_CCD_LIST"]
+        listing["state"] = "Alert"
+        with self.assertRaises(Blocked):
+            await self.agents.confirmed(command)
+        self.assertEqual(len(self.writes), writes)

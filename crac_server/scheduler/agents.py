@@ -37,6 +37,8 @@ DEVICES = {
     IndigoAgentCommand.GUIDER: "guider",
 }
 
+ALERT_RESEND_MIN_INTERVAL = 5.0
+
 
 def active(vector):
     return [i["name"] for i in vector.get("items", []) if i.get("value") is True]
@@ -53,6 +55,7 @@ class AgentDevices:
         self.path = Path(path)
         self.mount_name = mount_name
         self.pending = None
+        self.last_resend = 0.0
         self.saving = False
         self.names = self._read()
 
@@ -212,6 +215,7 @@ class AgentDevices:
             raise Blocked(f"{agent}: assegnazione diversa, nessuna sostituzione")
         target = device if connect else "NONE"
         self.pending = ((command.device, command.connect), device, target, time.monotonic())
+        self.last_resend = 0.0
         if selected == [target]:
             if active(raw) != (["CONNECTED"] if connect else ["DISCONNECTED"]):
                 raise Blocked(f"{device}: stato fisico incompatibile con l'elenco")
@@ -224,8 +228,15 @@ class AgentDevices:
         if not connect and self.get(agent, prop).get("state") not in ("Ok", "Idle"):
             raise Blocked(f"{device}: operazione in corso")
         guard(key, connect)
-        if not await asyncio.to_thread(self.client.send, {"newSwitchVector": {
-                "device": agent, "name": name, "items": [{"name": target, "value": True}]}}):
+        await self._resend_selection(agent, name, target)
+
+    async def _resend_selection(self, agent, name, target):
+        """Resend the selection to the agent, which does not retry a failed
+        connection on its own."""
+        sent = await asyncio.to_thread(self.client.send, {"newSwitchVector": {
+            "device": agent, "name": name,
+            "items": [{"name": target, "value": True}]}})
+        if not sent:
             raise Blocked(f"Invio fallito: {name}")
 
     async def confirmed(self, command):
@@ -233,12 +244,22 @@ class AgentDevices:
         connect = command.connect
         agent, name, prop = SLOTS[key]
         sent, device, target, started = self.pending
-        if (command.device, command.connect) != sent or time.monotonic() - started > 140:
+        if (command.device, command.connect) != sent:
             raise Blocked(f"Nessuna conferma da {agent} per {device}")
+        elapsed = time.monotonic() - started
         v = self.get(agent, name)
         raw = self.get(device, "CONNECTION")
-        if "Alert" in (v.get("state"), raw.get("state")):
-            raise Blocked(f"{agent}: errore su {device}")
+        alert = "Alert" in (v.get("state"), raw.get("state"))
+        if elapsed > 140:
+            raise Blocked(f"{agent}: errore su {device}" if alert else
+                          f"Nessuna conferma da {agent} per {device}")
+        if alert:
+            if not connect:
+                raise Blocked(f"{agent}: errore su {device}")
+            if elapsed - self.last_resend >= ALERT_RESEND_MIN_INTERVAL:
+                self.last_resend = elapsed
+                await self._resend_selection(agent, name, target)
+            return False
         if v.get("state") != "Ok" or active(v) != [target]:
             return False
         if raw.get("state") != "Ok" or active(raw) != (["CONNECTED"] if connect else ["DISCONNECTED"]):
