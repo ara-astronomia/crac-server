@@ -1,9 +1,9 @@
 """One exclusive Scheduler Agent queue. Never evaluate uploaded JS."""
 import asyncio
 import re
-from types import SimpleNamespace
 
-from crac_server.scheduler.ain import Session, AinError, values, compile_ain
+from crac_server.scheduler.ain import Session, AinError, values
+from crac_server.scheduler.indigo_methods import compile_calls, requirements
 
 DEVICE = 'Scheduler Agent'
 PREFIX = 'AGENT_SCHEDULER_'
@@ -11,7 +11,6 @@ START = 'AGENT_START_PROCESS'
 PROGRESS = PREFIX + 'TASK_PROGRESS'
 TASKS, CURRENT, STATE, HOOKS, ROLES, ADD = (
     PREFIX + k for k in ('TASKS', 'CURRENT', 'STATE', 'HOOKS', 'AGENTS', 'ADD_TASK'))
-SLEW = 'sequence.slew(scheduler_task.ra, scheduler_task.dec);'
 INIT = 'var sequence = new Sequence(scheduler_task.name);'
 
 
@@ -34,31 +33,8 @@ def parse_task(file):
     if 'target' in header and not re.fullmatch(
             r'(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)? [+-]?(?:[0-8]\d):[0-5]\d:[0-5]\d(?:\.\d+)?', header['target']):
         raise ValueError('Coordinate @target non valide')
-    body = []
-    repeat = None
-    for line in lines[1:-1]:
-        loop = re.fullmatch(r'sequence\.repeat\(([1-9]\d{0,2}),\s*function\(\)\s*\{', line)
-        if loop and repeat is None:
-            repeat = (len(body), int(loop[1]))
-        elif line == '});' and repeat and len(body) > repeat[0]:
-            pos, times = repeat
-            if pos + times * (len(body)-pos) > 500:
-                raise ValueError('Troppe ripetizioni')
-            body.extend(body[pos:] * (times-1))
-            repeat = None
-        elif line == SLEW and 'target' in header:
-            body.append(line)
-        elif re.match(r'^sequence\.(select_filter|capture_batch|select_frame_type|set_gain|set_offset|wait|set_object_name|select_image_format|abort_on_failure)\(', line):
-            body.append(line)
-        else:
-            raise ValueError('Istruzione Task non supportata: ' + line[:60])
-    if repeat or not body or len(body) > 500:
-        raise ValueError('Blocco repeat incompleto o Task troppo lungo')
-    literals = [x for x in body if x != SLEW]
-    raw = '\n'.join(['var sequence = new Sequence();', *literals, 'sequence.start();'])
-    compiled = compile_ain(SimpleNamespace(filename='task.js', source=raw), 'check')
-    checked = iter(x for x in compiled.splitlines() if x.startswith('sequence.'))
-    calls = [SLEW if x == SLEW else next(checked) for x in body] + ['sequence.start();']
+    calls = compile_calls(lines[1:-1], task=True, target='target' in header)
+    calls.append('sequence.start();')
     script = '\n'.join([*(f'// @{k} {v}' for k,v in header.items()), INIT, *calls])
     return name, script
 
@@ -82,9 +58,9 @@ class NativeSession(Session):
     def __init__(self, agents, item):
         self.agents, self.item = agents, item
         self.scripts = tasks_for(item)
-        self.methods = set()
+        self._requirements = requirements('\n'.join(self.scripts))
         self.uses_camera = True
-        self.uses_mount = any(SLEW in s for s in self.scripts)
+        self.uses_mount = any(m.mount for m in self._requirements)
         self.sent = self.started = self.paused = False
         self.fraction = 0
         self.ids = set()
@@ -123,7 +99,7 @@ class NativeSession(Session):
 
     async def start(self, ready):
         await self.check_queue(0)
-        await self.prepare('\n'.join(self.scripts), ready, native=True)
+        await self.prepare(ready, native=True)
         for index, script in enumerate(self.scripts):
             await ready()
             await self.check_queue(index)

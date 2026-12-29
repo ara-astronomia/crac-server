@@ -1,15 +1,13 @@
-"""Ain photographic sequences. Never evaluate uploaded JavaScript.
-Only the literal-only subset of the Ain sequence builder listed in
-SIGNATURES is accepted: no arbitrary calls, expressions or paths."""
+"""Compile and run restricted Ain sequences."""
 import asyncio
 from functools import lru_cache
-import json
 import logging
-import math
 from pathlib import Path
 import re
 import uuid
 import zlib
+
+from crac_server.scheduler.indigo_methods import compile_calls, requirements
 
 AGENT = "Scripting Agent"
 RUN = "AGENT_SCRIPTING_RUN_SCRIPT"
@@ -20,20 +18,6 @@ FAILURE = "SEQUENCE_FAILURE"
 
 class AinError(Exception):
     pass
-
-
-MOUNT_METHODS = {
-    "unpark": "", "park": "", "enable_tracking": "", "disable_tracking": "",
-    "slew": "nn", "precise_goto": "nnn",
-}
-SIGNATURES = {
-    **MOUNT_METHODS,
-    "enable_cooler": "n", "disable_cooler": "", "select_filter": "s",
-    "set_object_name": "s", "select_frame_type": "s", "select_image_format": "s",
-    "select_camera_mode": "s", "set_gain": "n", "set_offset": "n", "set_gamma": "n",
-    "set_frame": "iiii", "reset_frame": "", "wait": "n", "capture_batch": "in",
-    "enable_verbose": "", "disable_verbose": "", "abort_on_failure": "",
-}
 
 
 def compile_ain(item, tag):
@@ -52,33 +36,7 @@ def compile_ain(item, tag):
     out = ['(function(){', 'if(indigo_sequencer.sequence != null || '
            '(typeof indigo_sequencer_owner !== "undefined" && indigo_sequencer_owner != null)) '
            'throw new Error("Sequencer busy");', f'var sequence=new Sequence("{tag}");']
-    for line in lines[1:-1]:
-        match = re.fullmatch(r'sequence\.([a-z_]+)\((.*)\);', line)
-        if not match or match[1] not in SIGNATURES:
-            raise ValueError("Istruzione Ain non supportata: " + line[:60])
-        method = match[1]
-        try:
-            args = json.loads('[' + match[2] + ']')
-        except (ValueError, RecursionError):
-            raise ValueError("Parametri non validi: " + method) from None
-        signature = SIGNATURES[method]
-        valid = len(args) == len(signature)
-        for arg, kind in zip(args, signature):
-            if kind == 's':
-                valid &= isinstance(arg, str) and bool(re.fullmatch(r'[\w .#+():,%@-]{1,120}', arg))
-            else:
-                valid &= type(arg) in (float, int) and abs(arg) <= 1000000 and math.isfinite(arg)
-                if kind == 'i':
-                    valid &= type(arg) is int and arg >= 0
-        if not valid or (method == 'capture_batch' and min(args) <= 0) or (method == 'wait' and args[0] < 0):
-            raise ValueError("Parametri non validi: " + method)
-        if method in ("slew", "precise_goto"):
-            ra, dec = args[-2:]
-            if not (0 <= ra < 24 and -90 <= dec <= 90):
-                raise ValueError("Coordinate Ain non valide: RA in ore [0,24), DEC in gradi [-90,90]")
-            if method == "precise_goto" and args[0] <= 0:
-                raise ValueError("Precise Goto richiede un'esposizione positiva")
-        out.append(f'sequence.{method}({json.dumps(args,allow_nan=False)[1:-1]});')
+    out.extend(compile_calls(lines[1:-1]))
     return '\n'.join(out + ['sequence.start();', '})();'])
 
 
@@ -110,10 +68,9 @@ class Session:
     def __init__(self, agents, item):
         self.agents = agents
         self.item = item
-        self.methods = set(re.findall(r"^sequence\.([a-z_]+)\(", compile_ain(item, "check"), re.M))
-        self.uses_mount = bool(self.methods & MOUNT_METHODS.keys())
-        self.uses_camera = "precise_goto" in self.methods or bool(self.methods - MOUNT_METHODS.keys() - {
-            "start", "wait", "enable_verbose", "disable_verbose", "abort_on_failure"})
+        self._requirements = requirements(compile_ain(item, "check"))
+        self.uses_mount = any(m.mount for m in self._requirements)
+        self.uses_camera = any(m.camera for m in self._requirements)
         self.tag = 'CRaC-' + uuid.uuid4().hex
         self.started = False
         self.fraction = None
@@ -148,12 +105,14 @@ class Session:
 
     async def start(self, ready):
         script = compile_ain(self.item, self.tag)
-        await self.prepare(script, ready)
+        await self.prepare(ready)
         await self.launch(script)
 
-    async def prepare(self, script, ready, *, native=False):
+    async def prepare(self, ready, *, native=False):
         required = [('camera', 'FILTER_CCD_LIST')] if self.uses_camera else []
-        if 'sequence.select_filter(' in script:
+        if any(m.focuser for m in self._requirements):
+            required.append(('focuser', 'FILTER_FOCUSER_LIST'))
+        if any(m.wheel for m in self._requirements):
             required.append(('filterwheel', 'FILTER_WHEEL_LIST'))
         extra = []
         if self.uses_mount:
@@ -177,7 +136,7 @@ class Session:
             expected = self.agents.names.get(role)
             if expected and selected != [expected]:
                 raise AinError(f'Imager Agent · atteso {expected}, selezionato {selected[0]}')
-        if 'precise_goto' in self.methods:
+        if any(m.solver for m in self._requirements):
             await self.check_solver()
         if not native and (AGENT,STATE) not in props:
             lib = await asyncio.to_thread(runtime)
