@@ -3,7 +3,9 @@ import asyncio
 import re
 
 from crac_server.scheduler.ain import Session, AinError, values
-from crac_server.scheduler.indigo_methods import compile_calls, requirements
+from crac_server.scheduler.indigo_methods import (
+    MAX_SOURCE_BYTES, START_CALL, compile_calls, flags_for, requirements,
+    valid_indigo_filename)
 
 DEVICE = 'Scheduler Agent'
 PREFIX = 'AGENT_SCHEDULER_'
@@ -15,9 +17,10 @@ INIT = 'var sequence = new Sequence(scheduler_task.name);'
 
 
 def parse_task(file):
-    """Parse one .task file into (name, script). Literal calls are rebuilt
-    through compile_ain, the same parser used for linear Ain sequences."""
-    if not re.fullmatch(r'[^/\\\x00-\x1f]{1,120}\.task', file.filename, re.I) or len(file.source.encode()) > 65536:
+    """Parse one .task file into (name, script). Calls are rebuilt through
+    compile_calls, the shared restricted compiler used for Ain sequences."""
+    if (not valid_indigo_filename(file.filename, 'task')
+            or len(file.source.encode()) > MAX_SOURCE_BYTES):
         raise ValueError('File .task non valido o supera 64 KiB')
     lines = [line.strip() for line in file.source.lstrip('\ufeff').splitlines() if line.strip()]
     header = {}
@@ -28,13 +31,13 @@ def parse_task(file):
             raise ValueError('Direttiva Task non supportata o duplicata')
         header[match[1]] = match[2]
     name = header.get('task')
-    if not name or lines[:1] != [INIT] or lines[-1:] != ['sequence.start();']:
+    if not name or lines[:1] != [INIT] or lines[-1:] != [START_CALL]:
         raise ValueError('Obbligatori: @task, Sequence(scheduler_task.name) e sequence.start()')
     if 'target' in header and not re.fullmatch(
             r'(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)? [+-]?(?:[0-8]\d):[0-5]\d:[0-5]\d(?:\.\d+)?', header['target']):
         raise ValueError('Coordinate @target non valide')
     calls = compile_calls(lines[1:-1], task=True, target='target' in header)
-    calls.append('sequence.start();')
+    calls.append(START_CALL)
     script = '\n'.join([*(f'// @{k} {v}' for k,v in header.items()), INIT, *calls])
     return name, script
 
@@ -59,8 +62,9 @@ class NativeSession(Session):
         self.agents, self.item = agents, item
         self.scripts = tasks_for(item)
         self._requirements = requirements('\n'.join(self.scripts))
+        self._flags = flags_for(self._requirements)
         self.uses_camera = True
-        self.uses_mount = any(m.mount for m in self._requirements)
+        self.uses_mount = self._flags.mount
         self.sent = self.started = self.paused = False
         self.fraction = 0
         self.ids = set()

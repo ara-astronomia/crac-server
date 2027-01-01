@@ -7,7 +7,9 @@ import re
 import uuid
 import zlib
 
-from crac_server.scheduler.indigo_methods import compile_calls, requirements
+from crac_server.scheduler.indigo_methods import (
+    MAX_EXPANDED_CALLS, MAX_SOURCE_BYTES, START_CALL, compile_calls, flags_for,
+    requirements, valid_indigo_filename)
 
 AGENT = "Scripting Agent"
 RUN = "AGENT_SCRIPTING_RUN_SCRIPT"
@@ -23,21 +25,21 @@ class AinError(Exception):
 def compile_ain(item, tag):
     """Validate and rebuild the script with a unique name visible through
     SEQUENCE_NAME; the tag identifies this run against INDIGO telemetry."""
-    if not re.fullmatch(r'[^/\\\x00-\x1f]{1,120}\.js', item.filename, re.I):
+    if not valid_indigo_filename(item.filename, 'js'):
         raise ValueError("Nome del file .js non valido")
-    if len(item.source.encode()) > 65536:
+    if len(item.source.encode()) > MAX_SOURCE_BYTES:
         raise ValueError("Il file INDIGO supera 64 KiB")
     lines = [s.strip() for s in item.source.lstrip('\ufeff').splitlines()
              if s.strip() and not s.strip().startswith('//')]
-    if (len(lines) < 3 or len(lines) > 502 or
+    if (len(lines) < 3 or len(lines) > MAX_EXPANDED_CALLS + 2 or
             not re.fullmatch(r'(?:var|const|let)\s+sequence\s*=\s*new Sequence\(\);', lines[0])
-            or lines[-1] != 'sequence.start();'):
+            or lines[-1] != START_CALL):
         raise ValueError("Serve un file Ain con new Sequence() e sequence.start(), un'istruzione per riga")
     out = ['(function(){', 'if(indigo_sequencer.sequence != null || '
            '(typeof indigo_sequencer_owner !== "undefined" && indigo_sequencer_owner != null)) '
            'throw new Error("Sequencer busy");', f'var sequence=new Sequence("{tag}");']
     out.extend(compile_calls(lines[1:-1]))
-    return '\n'.join(out + ['sequence.start();', '})();'])
+    return '\n'.join(out + [START_CALL, '})();'])
 
 
 @lru_cache(maxsize=1)
@@ -69,8 +71,9 @@ class Session:
         self.agents = agents
         self.item = item
         self._requirements = requirements(compile_ain(item, "check"))
-        self.uses_mount = any(m.mount for m in self._requirements)
-        self.uses_camera = any(m.camera for m in self._requirements)
+        self._flags = flags_for(self._requirements)
+        self.uses_mount = self._flags.mount
+        self.uses_camera = self._flags.camera
         self.tag = 'CRaC-' + uuid.uuid4().hex
         self.started = False
         self.fraction = None
@@ -110,9 +113,9 @@ class Session:
 
     async def prepare(self, ready, *, native=False):
         required = [('camera', 'FILTER_CCD_LIST')] if self.uses_camera else []
-        if any(m.focuser for m in self._requirements):
+        if self._flags.focuser:
             required.append(('focuser', 'FILTER_FOCUSER_LIST'))
-        if any(m.wheel for m in self._requirements):
+        if self._flags.wheel:
             required.append(('filterwheel', 'FILTER_WHEEL_LIST'))
         extra = []
         if self.uses_mount:
@@ -136,7 +139,7 @@ class Session:
             expected = self.agents.names.get(role)
             if expected and selected != [expected]:
                 raise AinError(f'Imager Agent · atteso {expected}, selezionato {selected[0]}')
-        if any(m.solver for m in self._requirements):
+        if self._flags.solver:
             await self.check_solver()
         if not native and (AGENT,STATE) not in props:
             lib = await asyncio.to_thread(runtime)
