@@ -90,3 +90,40 @@ per 120 secondi al massimo, la conferma per 140 secondi. Una selezione
 esistente coerente è riutilizzata. Il rilascio usa NONE e attende anche
 DISCONNECTED sul dispositivo. Per il debug usare indigo-lab/scheduler_devices_test.py
 con la libreria INDIGO 3 e i driver dei simulatori installati.
+
+## Estendere le sequenze Ain e i task INDIGO
+
+Entrambi i formati usano `METHODS` in
+[`indigo_methods.py`](../crac_server/scheduler/indigo_methods.py).
+Per aggiungere una chiamata semplice, verificare la firma in
+[Sequencer.js](https://github.com/indigo-astronomy/indigo/blob/3.0-13/indigo_drivers/agent_scripting/library/Sequencer.js)
+e registrare un solo `Method`. Ogni carattere corrisponde a un parametro
+(`n` numero, `i` intero non negativo, `s` stringa filtrata).
+La firma vuota indica una chiamata senza argomenti.
+
+Dichiarare tutti i dispositivi necessari. Ad esempio, `focus` richiede
+`camera=True` e `focuser=True`. Aggiungere i vincoli specifici in
+`_arguments` e testare entrambi i formati in
+`tests/test_scheduler_indigo_methods.py`. Per un nuovo tipo di dispositivo
+implementare i controlli in `Session.prepare` prima di abilitare il comando.
+Usare `task=False` per limitare una chiamata ai file Ain, come per `park`.
+
+Le coordinate dinamiche sono ammesse solo in presenza di `@target` e
+soltanto come coppia finale `scheduler_task.ra, scheduler_task.dec`.
+Il compilatore espande un livello di `repeat` fino a 500 istruzioni.
+L'esposizione zero richiede una selezione esplicita di `Bias` nello stesso
+file. Per `wait_until` usare una data UTC nel formato `YYYY-MM-DD HH:MM:SS`.
+
+Nel catalogo `parameters` riporta i nomi dei parametri INDIGO, mentre
+`signature` descrive gli argomenti accettati da CRAC. Per esempio
+`capture_batch` dichiara tre parametri in INDIGO e ne accetta due in CRAC.
+Una nuova voce da esaminare si registra così nel dizionario.
+
+```python
+'new_method': Method('value', None, Status.PENDING, 'Da verificare i limiti del valore.'),
+```
+
+Solo `SUPPORTED` abilita la chiamata diretta. `STRUCTURAL` identifica
+`repeat` e `start`, gestiti dal parser. Le voci `PENDING`, `EXCLUDED` e
+`INTERNAL` restano bloccate con una motivazione. Dopo la revisione
+aggiornare `INDIGO_VERSION` e rieseguire i test.

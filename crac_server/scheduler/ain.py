@@ -1,15 +1,15 @@
-"""Ain photographic sequences. Never evaluate uploaded JavaScript.
-Only the literal-only subset of the Ain sequence builder listed in
-SIGNATURES is accepted: no arbitrary calls, expressions or paths."""
+"""Compile and run restricted Ain sequences."""
 import asyncio
 from functools import lru_cache
-import json
 import logging
-import math
 from pathlib import Path
 import re
 import uuid
 import zlib
+
+from crac_server.scheduler.indigo_methods import (
+    MAX_EXPANDED_CALLS, MAX_SOURCE_BYTES, START_CALL, compile_calls, flags_for,
+    requirements, valid_indigo_filename)
 
 AGENT = "Scripting Agent"
 RUN = "AGENT_SCRIPTING_RUN_SCRIPT"
@@ -22,64 +22,24 @@ class AinError(Exception):
     pass
 
 
-MOUNT_METHODS = {
-    "unpark": "", "park": "", "enable_tracking": "", "disable_tracking": "",
-    "slew": "nn", "precise_goto": "nnn",
-}
-SIGNATURES = {
-    **MOUNT_METHODS,
-    "enable_cooler": "n", "disable_cooler": "", "select_filter": "s",
-    "set_object_name": "s", "select_frame_type": "s", "select_image_format": "s",
-    "select_camera_mode": "s", "set_gain": "n", "set_offset": "n", "set_gamma": "n",
-    "set_frame": "iiii", "reset_frame": "", "wait": "n", "capture_batch": "in",
-    "enable_verbose": "", "disable_verbose": "", "abort_on_failure": "",
-}
-
-
 def compile_ain(item, tag):
     """Validate and rebuild the script with a unique name visible through
     SEQUENCE_NAME; the tag identifies this run against INDIGO telemetry."""
-    if not re.fullmatch(r'[^/\\\x00-\x1f]{1,120}\.js', item.filename, re.I):
+    if not valid_indigo_filename(item.filename, 'js'):
         raise ValueError("Nome del file .js non valido")
-    if len(item.source.encode()) > 65536:
+    if len(item.source.encode()) > MAX_SOURCE_BYTES:
         raise ValueError("Il file INDIGO supera 64 KiB")
     lines = [s.strip() for s in item.source.lstrip('\ufeff').splitlines()
              if s.strip() and not s.strip().startswith('//')]
-    if (len(lines) < 3 or len(lines) > 502 or
+    if (len(lines) < 3 or len(lines) > MAX_EXPANDED_CALLS + 2 or
             not re.fullmatch(r'(?:var|const|let)\s+sequence\s*=\s*new Sequence\(\);', lines[0])
-            or lines[-1] != 'sequence.start();'):
+            or lines[-1] != START_CALL):
         raise ValueError("Serve un file Ain con new Sequence() e sequence.start(), un'istruzione per riga")
     out = ['(function(){', 'if(indigo_sequencer.sequence != null || '
            '(typeof indigo_sequencer_owner !== "undefined" && indigo_sequencer_owner != null)) '
            'throw new Error("Sequencer busy");', f'var sequence=new Sequence("{tag}");']
-    for line in lines[1:-1]:
-        match = re.fullmatch(r'sequence\.([a-z_]+)\((.*)\);', line)
-        if not match or match[1] not in SIGNATURES:
-            raise ValueError("Istruzione Ain non supportata: " + line[:60])
-        method = match[1]
-        try:
-            args = json.loads('[' + match[2] + ']')
-        except (ValueError, RecursionError):
-            raise ValueError("Parametri non validi: " + method) from None
-        signature = SIGNATURES[method]
-        valid = len(args) == len(signature)
-        for arg, kind in zip(args, signature):
-            if kind == 's':
-                valid &= isinstance(arg, str) and bool(re.fullmatch(r'[\w .#+():,%@-]{1,120}', arg))
-            else:
-                valid &= type(arg) in (float, int) and abs(arg) <= 1000000 and math.isfinite(arg)
-                if kind == 'i':
-                    valid &= type(arg) is int and arg >= 0
-        if not valid or (method == 'capture_batch' and min(args) <= 0) or (method == 'wait' and args[0] < 0):
-            raise ValueError("Parametri non validi: " + method)
-        if method in ("slew", "precise_goto"):
-            ra, dec = args[-2:]
-            if not (0 <= ra < 24 and -90 <= dec <= 90):
-                raise ValueError("Coordinate Ain non valide: RA in ore [0,24), DEC in gradi [-90,90]")
-            if method == "precise_goto" and args[0] <= 0:
-                raise ValueError("Precise Goto richiede un'esposizione positiva")
-        out.append(f'sequence.{method}({json.dumps(args,allow_nan=False)[1:-1]});')
-    return '\n'.join(out + ['sequence.start();', '})();'])
+    out.extend(compile_calls(lines[1:-1]))
+    return '\n'.join(out + [START_CALL, '})();'])
 
 
 @lru_cache(maxsize=1)
@@ -110,10 +70,10 @@ class Session:
     def __init__(self, agents, item):
         self.agents = agents
         self.item = item
-        self.methods = set(re.findall(r"^sequence\.([a-z_]+)\(", compile_ain(item, "check"), re.M))
-        self.uses_mount = bool(self.methods & MOUNT_METHODS.keys())
-        self.uses_camera = "precise_goto" in self.methods or bool(self.methods - MOUNT_METHODS.keys() - {
-            "start", "wait", "enable_verbose", "disable_verbose", "abort_on_failure"})
+        self._requirements = requirements(compile_ain(item, "check"))
+        self._flags = flags_for(self._requirements)
+        self.uses_mount = self._flags.mount
+        self.uses_camera = self._flags.camera
         self.tag = 'CRaC-' + uuid.uuid4().hex
         self.started = False
         self.fraction = None
@@ -148,12 +108,14 @@ class Session:
 
     async def start(self, ready):
         script = compile_ain(self.item, self.tag)
-        await self.prepare(script, ready)
+        await self.prepare(ready)
         await self.launch(script)
 
-    async def prepare(self, script, ready, *, native=False):
+    async def prepare(self, ready, *, native=False):
         required = [('camera', 'FILTER_CCD_LIST')] if self.uses_camera else []
-        if 'sequence.select_filter(' in script:
+        if self._flags.focuser:
+            required.append(('focuser', 'FILTER_FOCUSER_LIST'))
+        if self._flags.wheel:
             required.append(('filterwheel', 'FILTER_WHEEL_LIST'))
         extra = []
         if self.uses_mount:
@@ -177,7 +139,7 @@ class Session:
             expected = self.agents.names.get(role)
             if expected and selected != [expected]:
                 raise AinError(f'Imager Agent · atteso {expected}, selezionato {selected[0]}')
-        if 'precise_goto' in self.methods:
+        if self._flags.solver:
             await self.check_solver()
         if not native and (AGENT,STATE) not in props:
             lib = await asyncio.to_thread(runtime)

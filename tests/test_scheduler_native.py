@@ -31,10 +31,26 @@ class TestNative(IsolatedAsyncioTestCase):
         self.assertIn("sequence.slew(scheduler_task.ra, scheduler_task.dec);", tasks_for(self.item)[0])
 
     def test_invalid(self):
-        for text in ['eval("x");','sequence.wait(alert());','sequence.repeat(999, function() {','sequence.park();']:
+        texts = ('eval("x");', 'sequence.wait(alert());', 'sequence.park();')
+        for text in texts:
             self.item.tasks[0].source = SOURCE.replace('sequence.capture_batch(1, 1);',text)
             with self.assertRaises(ValueError):
                 tasks_for(self.item)
+
+    def test_repeat_count_limit(self):
+        self.item.tasks[0].source = SOURCE.replace(
+            'sequence.repeat(2, function() {',
+            'sequence.repeat(999, function() {')
+        with self.assertRaisesRegex(ValueError,'Troppe ripetizioni'):
+            tasks_for(self.item)
+
+    def test_nested_repeat(self):
+        self.item.tasks[0].source = SOURCE.replace(
+            'sequence.capture_batch(1, 1);',
+            'sequence.repeat(3, function() {\n'
+            'sequence.capture_batch(1, 1);\n});')
+        with self.assertRaises(ValueError):
+            tasks_for(self.item)
 
     def test_duplicate(self):
         self.item.tasks.add(filename='other.task',source=SOURCE)
